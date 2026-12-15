@@ -1,0 +1,70 @@
+name: TChat Derle
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Platform klasörlerini üret
+        run: |
+          flutter create --platforms=android,windows --project-name tchat --org app.turbolu /tmp/scaffold
+          cp -r /tmp/scaffold/android ./android
+          cp -r /tmp/scaffold/windows ./windows
+      - name: Android izinleri ve uygulama adı
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          izinler = ''.join(
+              f'    <uses-permission android:name="android.permission.{i}"/>\n'
+              for i in ['INTERNET', 'RECORD_AUDIO', 'CAMERA',
+                        'MODIFY_AUDIO_SETTINGS', 'BLUETOOTH_CONNECT'])
+          if 'RECORD_AUDIO' not in s:
+              s = s.replace('<application', izinler + '    <application', 1)
+          s = s.replace('android:label="tchat"', 'android:label="TChat"')
+          p.write_text(s)
+          print(p.read_text())
+          PY
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos || true
+      - name: APK derle (release, debug anahtarıyla imzalı)
+        run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tchat-android-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Platform klasörlerini üret
+        shell: pwsh
+        run: |
+          flutter create --platforms=android,windows --project-name tchat --org app.turbolu $env:TEMP\scaffold
+          Copy-Item -Recurse $env:TEMP\scaffold\android .\android
+          Copy-Item -Recurse $env:TEMP\scaffold\windows .\windows
+      - run: flutter pub get
+      - name: Windows derle
+        run: flutter build windows --release
+      - name: Zip yap
+        shell: pwsh
+        run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath tchat-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tchat-windows
+          path: tchat-windows.zip
