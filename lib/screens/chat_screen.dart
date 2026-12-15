@@ -1,0 +1,412 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
+
+import '../api.dart';
+import '../call.dart';
+
+class ChatScreen extends StatefulWidget {
+  final String peer;
+  const ChatScreen({super.key, required this.peer});
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final List<Map<String, dynamic>> _messages = [];
+  final Set<String> _ids = {};
+  final Map<String, Future<Map<String, dynamic>>> _mediaCache = {};
+  final _input = TextEditingController();
+  final _scroll = ScrollController();
+  Timer? _timer;
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _timer = Timer.periodic(const Duration(seconds: 3), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final after = _messages.isEmpty
+          ? 0
+          : (_messages.last['createdAt'] as num?)?.toInt() ?? 0;
+      final fresh = await Api.messages(widget.peer, after: after);
+      var added = false;
+      for (final m in fresh) {
+        if (m['type'] == 'signal') continue;
+        if (_ids.add(m['id'].toString())) {
+          _messages.add(m);
+          added = true;
+        }
+      }
+      if (added && mounted) {
+        _messages.sort((a, b) => ((a['createdAt'] as num?) ?? 0)
+            .compareTo((b['createdAt'] as num?) ?? 0));
+        setState(() {});
+        _scrollToBottom();
+        Api.markRead(widget.peer).then((_) {}, onError: (_) {});
+      }
+    } catch (_) {
+      // Ağ hatasında sessizce bir sonraki yoklama beklenir.
+    }
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      }
+    });
+  }
+
+  Future<void> _sendText() async {
+    final text = _input.text.trim();
+    if (text.isEmpty || _sending) return;
+    _input.clear();
+    setState(() => _sending = true);
+    try {
+      await Api.sendText(widget.peer, text);
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  String _mimeFor(String path, String kind) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.mov')) return 'video/quicktime';
+    if (lower.endsWith('.webm')) return 'video/webm';
+    return kind == 'image' ? 'image/jpeg' : 'video/mp4';
+  }
+
+  Future<void> _sendMediaBytes(
+      List<int> bytes, String kind, String path) async {
+    // Sunucu sınırı ~6MB base64; ham dosya ~4.5MB üstü reddedilir.
+    if (bytes.length > 4500000) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Dosya çok büyük (en fazla yaklaşık 4,5 MB).')));
+      }
+      return;
+    }
+    setState(() => _sending = true);
+    try {
+      await Api.sendMedia(
+          widget.peer, kind, _mimeFor(path, kind), base64Encode(bytes));
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _pickImage() async {
+    final picked =
+        await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (picked == null) return;
+    await _sendMediaBytes(await picked.readAsBytes(), 'image', picked.path);
+  }
+
+  Future<void> _pickVideo() async {
+    final picked =
+        await ImagePicker().pickVideo(source: ImageSource.gallery);
+    if (picked == null) return;
+    await _sendMediaBytes(await picked.readAsBytes(), 'video', picked.path);
+  }
+
+  Future<void> _pickFile() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'mov', 'webm'],
+      withData: true,
+    );
+    final file = result?.files.single;
+    if (file == null || file.bytes == null) return;
+    final ext = (file.extension ?? '').toLowerCase();
+    final kind = ['mp4', 'mov', 'webm'].contains(ext) ? 'video' : 'image';
+    await _sendMediaBytes(file.bytes!, kind, file.name);
+  }
+
+  Future<void> _startCall() async {
+    try {
+      await CallManager.instance.startCall(widget.peer);
+      if (mounted) {
+        await Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => CallScreen(peer: widget.peer)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.peer),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.call),
+            tooltip: 'Sesli ara',
+            onPressed: _startCall,
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: _messages.isEmpty
+                ? const Center(child: Text('Henüz mesaj yok. İlk mesajı sen yaz.'))
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(12),
+                    itemCount: _messages.length,
+                    itemBuilder: (context, i) => _bubble(_messages[i]),
+                  ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+              child: Row(
+                children: [
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.attach_file),
+                    tooltip: 'Fotoğraf / video gönder',
+                    onSelected: (v) {
+                      if (v == 'image') _pickImage();
+                      if (v == 'video') _pickVideo();
+                      if (v == 'file') _pickFile();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'image', child: Text('Fotoğraf')),
+                      PopupMenuItem(value: 'video', child: Text('Video')),
+                      PopupMenuItem(value: 'file', child: Text('Dosyadan seç')),
+                    ],
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      decoration: const InputDecoration(
+                        hintText: 'Mesaj yaz...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(24)),
+                        ),
+                        contentPadding:
+                            EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      ),
+                      minLines: 1,
+                      maxLines: 4,
+                      onSubmitted: (_) => _sendText(),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  FilledButton(
+                    onPressed: _sending ? null : _sendText,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF16A34A),
+                      shape: const CircleBorder(),
+                      padding: const EdgeInsets.all(14),
+                    ),
+                    child: const Icon(Icons.send, color: Colors.white),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bubble(Map<String, dynamic> m) {
+    final mine = m['from'] == Api.username;
+    final time = DateTime.fromMillisecondsSinceEpoch(
+        (m['createdAt'] as num?)?.toInt() ?? 0);
+    final timeText =
+        '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+    Widget content;
+    if (m['type'] == 'image' || m['type'] == 'video') {
+      content = _MediaView(
+        mediaId: m['mediaId'].toString(),
+        kind: m['type'].toString(),
+        cache: _mediaCache,
+      );
+    } else {
+      content = Text(m['body']?.toString() ?? '');
+    }
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.75),
+        decoration: BoxDecoration(
+          color: mine
+              ? const Color(0xFF16A34A)
+              : Theme.of(context).colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DefaultTextStyle(
+              style: TextStyle(
+                  color: mine
+                      ? Colors.white
+                      : Theme.of(context).colorScheme.onSurface),
+              child: content,
+            ),
+            const SizedBox(height: 2),
+            Text(timeText,
+                style: TextStyle(
+                    fontSize: 11,
+                    color: mine ? Colors.white70 : Colors.grey)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MediaView extends StatelessWidget {
+  final String mediaId;
+  final String kind;
+  final Map<String, Future<Map<String, dynamic>>> cache;
+  const _MediaView(
+      {required this.mediaId, required this.kind, required this.cache});
+
+  @override
+  Widget build(BuildContext context) {
+    final future = cache.putIfAbsent(mediaId, () => Api.media(mediaId));
+    return FutureBuilder<Map<String, dynamic>>(
+      future: future,
+      builder: (context, snap) {
+        if (snap.connectionState != ConnectionState.done) {
+          return const SizedBox(
+              width: 180,
+              height: 120,
+              child: Center(child: CircularProgressIndicator()));
+        }
+        if (snap.hasError || snap.data == null) {
+          return const Text('Medya yüklenemedi.');
+        }
+        final bytes = base64Decode(snap.data!['data'].toString());
+        if (kind == 'image') {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.memory(bytes, width: 240, fit: BoxFit.cover),
+          );
+        }
+        return _VideoView(bytes: bytes, mediaId: mediaId);
+      },
+    );
+  }
+}
+
+class _VideoView extends StatefulWidget {
+  final List<int> bytes;
+  final String mediaId;
+  const _VideoView({required this.bytes, required this.mediaId});
+
+  @override
+  State<_VideoView> createState() => _VideoViewState();
+}
+
+class _VideoViewState extends State<_VideoView> {
+  VideoPlayerController? _controller;
+  bool _ready = false;
+
+  Future<void> _init() async {
+    if (_controller != null) return;
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/tchat-${widget.mediaId}.mp4');
+    if (!await file.exists()) {
+      await file.writeAsBytes(widget.bytes);
+    }
+    _controller = VideoPlayerController.file(file);
+    await _controller!.initialize();
+    if (mounted) setState(() => _ready = true);
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_ready) {
+      return SizedBox(
+        width: 240,
+        height: 140,
+        child: Center(
+          child: IconButton(
+            iconSize: 56,
+            icon: const Icon(Icons.play_circle_fill),
+            onPressed: _init,
+          ),
+        ),
+      );
+    }
+    final c = _controller!;
+    return SizedBox(
+      width: 240,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AspectRatio(aspectRatio: c.value.aspectRatio, child: VideoPlayer(c)),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                icon: Icon(c.value.isPlaying ? Icons.pause : Icons.play_arrow),
+                onPressed: () {
+                  setState(() {
+                    c.value.isPlaying ? c.pause() : c.play();
+                  });
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

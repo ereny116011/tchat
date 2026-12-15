@@ -1,0 +1,177 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+
+/// Turbolu Worker API istemcisi. Hesaplar turboluweb/TFORUM ile ortaktır.
+class Api {
+  static const String base = 'https://shrill-salad-a498.ereny116011.workers.dev';
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+
+  static String? token;
+  static String? username;
+
+  static Future<void> loadToken() async {
+    token = await _storage.read(key: 'tchatToken');
+    username = await _storage.read(key: 'tchatUsername');
+  }
+
+  static Future<void> saveToken(String t, String user, bool remember) async {
+    token = t;
+    username = user;
+    if (remember) {
+      await _storage.write(key: 'tchatToken', value: t);
+      await _storage.write(key: 'tchatUsername', value: user);
+    } else {
+      // Beni hatırla kapalı: token yalnızca bellekte, uygulama kapanınca gider.
+      await _storage.delete(key: 'tchatToken');
+      await _storage.delete(key: 'tchatUsername');
+    }
+  }
+
+  static Future<void> clearToken() async {
+    token = null;
+    username = null;
+    await _storage.delete(key: 'tchatToken');
+    await _storage.delete(key: 'tchatUsername');
+  }
+
+  static Map<String, String> get _headers => {
+        'Content-Type': 'application/json',
+        if (token != null) 'Authorization': 'Bearer $token',
+      };
+
+  static dynamic _decode(http.Response r) {
+    dynamic data;
+    try {
+      data = jsonDecode(r.body);
+    } catch (_) {
+      data = null;
+    }
+    if (r.statusCode < 200 || r.statusCode >= 300) {
+      final msg = (data is Map && data['error'] != null)
+          ? data['error'].toString()
+          : 'Bir hata oluştu (${r.statusCode}).';
+      throw ApiException(msg, r.statusCode);
+    }
+    return data;
+  }
+
+  static Future<dynamic> get(String path) async {
+    final r = await http
+        .get(Uri.parse('$base$path'), headers: _headers)
+        .timeout(const Duration(seconds: 20));
+    return _decode(r);
+  }
+
+  static Future<dynamic> post(String path, Map<String, dynamic> body) async {
+    final r = await http
+        .post(Uri.parse('$base$path'),
+            headers: _headers, body: jsonEncode(body))
+        .timeout(const Duration(seconds: 60));
+    return _decode(r);
+  }
+
+  // --- Hesap ---
+  static Future<Map<String, dynamic>> login(
+      String user, String password, bool remember) async {
+    final data = await post('/api/login',
+        {'username': user, 'password': password, 'remember': remember});
+    final map = Map<String, dynamic>.from(data as Map);
+    await saveToken(map['token'].toString(), user, remember);
+    return map;
+  }
+
+  static Future<Map<String, dynamic>> register(
+      String user, String email, String password) async {
+    final data = await post('/api/register', {
+      'username': user,
+      'email': email,
+      'password': password,
+      'remember': true
+    });
+    final map = Map<String, dynamic>.from(data as Map);
+    await saveToken(map['token'].toString(), user, true);
+    return map;
+  }
+
+  static Future<Map<String, dynamic>> profile() async {
+    final data = await get('/api/profile');
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  static Future<void> logout() async {
+    try {
+      await post('/api/logout', {});
+    } catch (_) {
+      // Sunucuya ulaşılamasa da yerel oturum temizlenir.
+    }
+    await clearToken();
+  }
+
+  // --- Arkadaşlar ---
+  static Future<List<Map<String, dynamic>>> searchUsers(String q) async {
+    final data = await get('/api/chat/search?q=${Uri.encodeQueryComponent(q)}');
+    return (data as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  static Future<Map<String, dynamic>> friends() async {
+    final data = await get('/api/chat/friends');
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  static Future<void> friendAction(String user, String action) async {
+    await post('/api/chat/friend', {'username': user, 'action': action});
+  }
+
+  // --- Mesajlar ---
+  static Future<List<Map<String, dynamic>>> conversations() async {
+    final data = await get('/api/chat/conversations');
+    return (data as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  static Future<List<Map<String, dynamic>>> messages(String withUser,
+      {int after = 0}) async {
+    final data = await get(
+        '/api/chat/messages?with=${Uri.encodeQueryComponent(withUser)}&after=$after');
+    return (data as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  static Future<void> sendText(String to, String body) async {
+    await post('/api/chat/message', {'to': to, 'type': 'text', 'body': body});
+  }
+
+  static Future<void> sendSignal(String to, Map<String, dynamic> signal) async {
+    await post('/api/chat/message',
+        {'to': to, 'type': 'signal', 'body': jsonEncode(signal)});
+  }
+
+  static Future<void> sendMedia(
+      String to, String kind, String mime, String base64Data) async {
+    await post('/api/chat/media',
+        {'to': to, 'kind': kind, 'mime': mime, 'data': base64Data});
+  }
+
+  static Future<Map<String, dynamic>> media(String id) async {
+    final data = await get('/api/chat/media?id=${Uri.encodeQueryComponent(id)}');
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  static Future<void> markRead(String withUser) async {
+    await post('/api/chat/read', {'with': withUser});
+  }
+}
+
+class ApiException implements Exception {
+  final String message;
+  final int status;
+  ApiException(this.message, this.status);
+  @override
+  String toString() => message;
+}
