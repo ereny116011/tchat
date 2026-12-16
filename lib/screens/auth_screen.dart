@@ -58,6 +58,21 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  Future<void> _social(String provider) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await Api.oauthLogin(provider, _remember);
+      widget.onLoggedIn();
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -166,6 +181,34 @@ class _AuthScreenState extends State<AuthScreen> {
                     child: Text(_busy
                         ? 'Bekleyin...'
                         : (_registerMode ? 'Hesabı Oluştur' : 'Giriş Yap')),
+                  ),
+
+                  const SizedBox(height: 20),
+                  const Row(children: [
+                    Expanded(child: Divider()),
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12),
+                      child: Text('veya şununla giriş yap'),
+                    ),
+                    Expanded(child: Divider()),
+                  ]),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      for (final (id, label) in const [
+                        ('google', 'Google'),
+                        ('microsoft', 'Microsoft'),
+                        ('xbox', 'Xbox'),
+                        ('github', 'GitHub'),
+                      ])
+                        OutlinedButton(
+                          onPressed: _busy ? null : () => _social(id),
+                          child: Text(label),
+                        ),
+                    ],
                   ),
                 ],
               ),

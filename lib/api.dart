@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 
 /// Turbolu Worker API istemcisi. Hesaplar turboluweb/TFORUM ile ortaktır.
 class Api {
@@ -93,6 +96,47 @@ class Api {
     final map = Map<String, dynamic>.from(data as Map);
     await saveToken(map['token'].toString(), user, true);
     return map;
+  }
+
+
+  // --- Sosyal giriş (Google, Microsoft, Xbox, GitHub) ---
+  /// Tarayıcıda sağlayıcı girişi açar; dönüş, uygulamanın 127.0.0.1
+  /// üzerindeki geçici dinleyicisine tek kullanımlık kodla gelir.
+  static Future<Map<String, dynamic>> oauthLogin(
+      String provider, bool remember) async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    try {
+      final redirectUri = 'http://127.0.0.1:${server.port}/oauth';
+      final startUrl = Uri.parse('$base/api/auth/oauth/$provider/start')
+          .replace(queryParameters: {'redirect_uri': redirectUri});
+      if (!await launchUrl(startUrl, mode: LaunchMode.externalApplication)) {
+        throw ApiException('Tarayıcı açılamadı.', 0);
+      }
+      final request = await server.first.timeout(const Duration(minutes: 5));
+      final params = request.uri.queryParameters;
+      final ok = params['oauth'] == 'success' && params['code'] != null;
+      request.response
+        ..statusCode = ok ? 200 : 400
+        ..headers.contentType = ContentType.html
+        ..write(ok
+            ? '<meta charset="utf-8"><h2>Giriş tamamlandı</h2><p>TChat uygulamasına dönebilirsin.</p>'
+            : '<meta charset="utf-8"><h2>Giriş tamamlanamadı</h2><p>TChat uygulamasına dönüp tekrar dene.</p>');
+      await request.response.close();
+      if (!ok) {
+        throw ApiException(
+            params['message'] ?? 'Giriş iptal edildi.', 0);
+      }
+      final data = await post('/api/auth/oauth/exchange',
+          {'code': params['code'], 'remember': remember});
+      final map = Map<String, dynamic>.from(data as Map);
+      await saveToken(
+          map['token'].toString(), map['username'].toString(), remember);
+      return map;
+    } on TimeoutException {
+      throw ApiException('Giriş zaman aşımına uğradı, tekrar dene.', 0);
+    } finally {
+      await server.close(force: true);
+    }
   }
 
   static Future<Map<String, dynamic>> profile() async {
