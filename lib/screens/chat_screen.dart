@@ -145,16 +145,14 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickFile() async {
-    final result = await FilePicker.pickFiles(
+    final file = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'mov', 'webm'],
-      withData: true,
     );
-    final file = result?.files.single;
-    if (file == null || file.bytes == null) return;
+    if (file == null) return;
     final ext = (file.extension ?? '').toLowerCase();
     final kind = ['mp4', 'mov', 'webm'].contains(ext) ? 'video' : 'image';
-    await _sendMediaBytes(file.bytes!, kind, file.name);
+    await _sendMediaBytes(await file.readAsBytes(), kind, file.name);
   }
 
   Future<void> _startCall() async {
