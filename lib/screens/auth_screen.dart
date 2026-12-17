@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
 import '../api.dart';
 
@@ -198,15 +199,16 @@ class _AuthScreenState extends State<AuthScreen> {
                     runSpacing: 10,
                     alignment: WrapAlignment.center,
                     children: [
-                      for (final (id, label) in const [
-                        ('google', 'Google'),
-                        ('microsoft', 'Microsoft'),
-                        ('xbox', 'Xbox'),
-                        ('github', 'GitHub'),
+                      for (final (id, label, icon) in const [
+                        ('google', 'Google', FontAwesomeIcons.google),
+                        ('microsoft', 'Microsoft', FontAwesomeIcons.microsoft),
+                        ('xbox', 'Xbox', FontAwesomeIcons.xbox),
+                        ('github', 'GitHub', FontAwesomeIcons.github),
                       ])
-                        OutlinedButton(
+                        OutlinedButton.icon(
                           onPressed: _busy ? null : () => _social(id),
-                          child: Text(label),
+                          icon: FaIcon(icon, size: 18),
+                          label: Text(label),
                         ),
                     ],
                   ),
