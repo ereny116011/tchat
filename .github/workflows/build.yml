@@ -13,7 +13,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.50.3'
           channel: stable
+          cache: true
       - name: Platform klasörlerini üret
         run: |
           flutter create --platforms=android,windows --project-name tchat --org app.turbolu /tmp/scaffold
@@ -35,14 +37,29 @@ jobs:
           p.write_text(s)
           print(p.read_text())
           PY
+      - name: compileSdk sürümünü sabitle
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('android/app/build.gradle.kts')
+          s = p.read_text()
+          s2 = re.sub(r'compileSdk\s*=.*', 'compileSdk = 36', s, count=1)
+          assert s2 != s, 'compileSdk satırı bulunamadı'
+          p.write_text(s2)
+          print([l for l in s2.splitlines() if 'compileSdk' in l])
+          PY
       - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos || true
+      - run: flutter analyze --no-fatal-infos
       - name: APK derle (release, debug anahtarıyla imzalı)
-        run: flutter build apk --release
+        run: flutter build apk --release --split-per-abi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tchat-pubspec-lock
+          path: pubspec.lock
       - uses: actions/upload-artifact@v4
         with:
           name: tchat-android-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/*.apk
 
   windows:
     name: Windows
@@ -51,7 +68,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.50.3'
           channel: stable
+          cache: true
       - name: Platform klasörlerini üret
         shell: pwsh
         run: |
