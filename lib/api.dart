@@ -60,18 +60,41 @@ class Api {
     return data;
   }
 
+  /// Bağlantı el sıkışmada koparsa birkaç kez yeniden dener
+  /// (bazı ağlarda/güvenlik yazılımlarında ilk TLS bağlantısı düşebiliyor).
+  static Future<http.Response> _retry(
+      Future<http.Response> Function() run) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < 4; attempt++) {
+      try {
+        return await run();
+      } on HandshakeException catch (e) {
+        lastError = e;
+      } on SocketException catch (e) {
+        lastError = e;
+      } on http.ClientException catch (e) {
+        lastError = e;
+      }
+      await Future<void>.delayed(Duration(milliseconds: 600 * (attempt + 1)));
+    }
+    throw ApiException(
+        'Sunucuya bağlanılamadı. İnternet bağlantını ve güvenlik '
+        'yazılımını kontrol edip tekrar dene. ($lastError)',
+        0);
+  }
+
   static Future<dynamic> get(String path) async {
-    final r = await http
+    final r = await _retry(() => http
         .get(Uri.parse('$base$path'), headers: _headers)
-        .timeout(const Duration(seconds: 20));
+        .timeout(const Duration(seconds: 20)));
     return _decode(r);
   }
 
   static Future<dynamic> post(String path, Map<String, dynamic> body) async {
-    final r = await http
+    final r = await _retry(() => http
         .post(Uri.parse('$base$path'),
             headers: _headers, body: jsonEncode(body))
-        .timeout(const Duration(seconds: 60));
+        .timeout(const Duration(seconds: 60)));
     return _decode(r);
   }
 
