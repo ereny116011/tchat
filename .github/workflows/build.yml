@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   android:
     name: Android APK
@@ -49,6 +52,10 @@ jobs:
           print([l for l in s2.splitlines() if 'compileSdk' in l])
           PY
       - run: flutter pub get
+      - name: TChat simgesini üret
+        run: |
+          base64 -d assets/icon.png.b64 > assets/icon.png
+          dart run flutter_launcher_icons
       - run: flutter analyze --no-fatal-infos
       - name: APK derle (release, debug anahtarıyla imzalı)
         run: flutter build apk --release --split-per-abi
@@ -78,12 +85,48 @@ jobs:
           Copy-Item -Recurse $env:TEMP\scaffold\android .\android
           Copy-Item -Recurse $env:TEMP\scaffold\windows .\windows
       - run: flutter pub get
+      - name: TChat simgesini üret
+        shell: pwsh
+        run: |
+          $b64 = Get-Content assets\icon.png.b64 -Raw
+          [IO.File]::WriteAllBytes('assets\icon.png', [Convert]::FromBase64String($b64))
+          dart run flutter_launcher_icons
       - name: Windows derle
         run: flutter build windows --release
       - name: Zip yap
         shell: pwsh
         run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath tchat-windows.zip
+      - name: Setup (kurulum) yap
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
       - uses: actions/upload-artifact@v4
         with:
           name: tchat-windows
           path: tchat-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tchat-windows-setup
+          path: Output/TChat-Setup.exe
+
+  release:
+    name: Release yayınla
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: GitHub Release oluştur
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -R dist
+          gh release create "v1.0.${{ github.run_number }}" \
+            --repo "${{ github.repository }}" \
+            --title "TChat v1.0.${{ github.run_number }}" \
+            --notes "TChat Android APK, Windows zip ve Windows Setup. Turbolu hesabıyla giriş; Google, Microsoft, Xbox ve GitHub girişi desteklenir." \
+            dist/tchat-android-apk/*.apk \
+            dist/tchat-windows/tchat-windows.zip \
+            dist/tchat-windows-setup/TChat-Setup.exe
