@@ -32,7 +32,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 3), (_) => _load());
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) => _load());
   }
 
   @override
