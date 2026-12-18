@@ -381,11 +381,11 @@ class _SearchScreenState extends State<_SearchScreen> {
                 final u = _results[i];
                 final status = u['friendStatus']?.toString() ?? 'none';
                 Widget trailing;
-                if (status == 'friends') {
+                if (status == 'accepted') {
                   trailing = const Text('Arkadaş');
-                } else if (status == 'outgoing') {
+                } else if (status == 'pending_out') {
                   trailing = const Text('İstek gönderildi');
-                } else if (status == 'incoming') {
+                } else if (status == 'pending_in') {
                   trailing = FilledButton(
                     onPressed: () async {
                       await Api.friendAction(
@@ -397,9 +397,19 @@ class _SearchScreenState extends State<_SearchScreen> {
                 } else {
                   trailing = FilledButton(
                     onPressed: () async {
-                      await Api.friendAction(
-                          u['username'].toString(), 'request');
-                      _onChanged(_query.text);
+                      final messenger = ScaffoldMessenger.of(context);
+                      final navigator = Navigator.of(context);
+                      try {
+                        await Api.friendAction(
+                            u['username'].toString(), 'request');
+                        messenger.showSnackBar(SnackBar(
+                            content: Text(
+                                '${u['username']} kişisine arkadaşlık isteği gönderildi.')));
+                        navigator.pop();
+                      } catch (e) {
+                        messenger.showSnackBar(
+                            SnackBar(content: Text(e.toString())));
+                      }
                     },
                     style: FilledButton.styleFrom(
                         backgroundColor: const Color(0xFF16A34A)),
