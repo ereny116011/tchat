@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
+import '../e2ee.dart';
 import '../call.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -177,6 +178,30 @@ class _ChatScreenState extends State<ChatScreen> {
       appBar: AppBar(
         title: Text(widget.peer),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.lock),
+            tooltip: 'Güvenlik kodu',
+            onPressed: () async {
+              final code = await E2ee.safetyCode(widget.peer);
+              if (!mounted) return;
+              showDialog<void>(
+                context: context,
+                builder: (_) => AlertDialog(
+                  title: const Text('Güvenlik kodu'),
+                  content: Text(code == null
+                      ? 'Karşı tarafın şifreleme anahtarı henüz yok.'
+                      : '$code\n\nİki cihazda da aynı kod görünüyorsa '
+                          'mesajlar uçtan uca şifrelidir.'),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Tamam'),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.call),
             tooltip: 'Sesli ara',

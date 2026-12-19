@@ -21,7 +21,7 @@ import 'api.dart';
 ///   çözülemez. İleri gizlilik (ratchet) yok; bu ilk sürüm iskeletidir.
 class E2ee {
   /// Kullanıcı test edip onaylamadan açılmayacak.
-  static const bool enabled = false;
+  static const bool enabled = true;
 
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
   static const String _privateKeyKey = 'tchatE2eePrivateKey';
@@ -33,6 +33,25 @@ class E2ee {
   static final Map<String, SecretKey> _sharedKeys = {};
 
   static bool looksEncrypted(String body) => body.startsWith('e2ee1:');
+
+  /// Güvenlik kodu: iki açık anahtarın özetinden 12 haneli kod.
+  /// İki taraf da aynı kodu görürse anahtarlar değişmemiştir.
+  static Future<String?> safetyCode(String peer) async {
+    await ensureKeys();
+    final data = await Api.get(
+        '/api/chat/keys?user=${Uri.encodeQueryComponent(peer)}');
+    final encoded = (data as Map)['publicKey']?.toString();
+    if (encoded == null || encoded.isEmpty) return null;
+    final mine = await _keyPair!.extractPublicKey();
+    final keys = [base64Encode(mine.bytes), encoded]..sort();
+    final hash = await Sha256().hash(utf8.encode(keys.join(':')));
+    final digits = hash.bytes
+        .take(6)
+        .map((b) => (b % 100).toString().padLeft(2, '0'))
+        .join();
+    return '${digits.substring(0, 4)} ${digits.substring(4, 8)} '
+        '${digits.substring(8, 12)}';
+  }
 
   /// Anahtar çiftini yükler/üretir ve açık anahtarı sunucuya yazar.
   static Future<void> ensureKeys() async {
