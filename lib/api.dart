@@ -10,7 +10,7 @@ import 'e2ee.dart';
 
 /// Turbolu Worker API istemcisi. Hesaplar turboluweb/TFORUM ile ortaktır.
 class Api {
-  static const String base = 'https://shrill-salad-a498.ereny116011.workers.dev';
+  static const String base = 'https://turbolu-api.vercel.app';
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
 
   static String? token;
