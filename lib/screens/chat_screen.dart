@@ -155,9 +155,9 @@ class _ChatScreenState extends State<ChatScreen> {
     await _sendMediaBytes(await file.readAsBytes(), kind, file.name);
   }
 
-  Future<void> _startCall() async {
+  Future<void> _startCall({bool video = false}) async {
     try {
-      await CallManager.instance.startCall(widget.peer);
+      await CallManager.instance.startCall(widget.peer, video: video);
       if (mounted) {
         await Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => CallScreen(peer: widget.peer)),
@@ -180,7 +180,12 @@ class _ChatScreenState extends State<ChatScreen> {
           IconButton(
             icon: const Icon(Icons.call),
             tooltip: 'Sesli ara',
-            onPressed: _startCall,
+            onPressed: () => _startCall(),
+          ),
+          IconButton(
+            icon: const Icon(Icons.videocam),
+            tooltip: 'Görüntülü ara',
+            onPressed: () => _startCall(video: true),
           ),
         ],
       ),

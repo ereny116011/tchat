@@ -6,6 +6,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
+import 'e2ee.dart';
+
 /// Turbolu Worker API istemcisi. Hesaplar turboluweb/TFORUM ile ortaktır.
 class Api {
   static const String base = 'https://shrill-salad-a498.ereny116011.workers.dev';
@@ -205,13 +207,22 @@ class Api {
       {int after = 0}) async {
     final data = await get(
         '/api/chat/messages?with=${Uri.encodeQueryComponent(withUser)}&after=$after');
-    return (data as List)
+    final list = (data as List)
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
+    // Şifreli metinler cihazda çözülür; düz/eski mesajlar aynen kalır.
+    for (final m in list) {
+      if (m['type'] == 'text' && m['body'] is String) {
+        m['body'] = await E2ee.decryptFrom(withUser, m['body'].toString());
+      }
+    }
+    return list;
   }
 
   static Future<void> sendText(String to, String body) async {
-    await post('/api/chat/message', {'to': to, 'type': 'text', 'body': body});
+    final encrypted = await E2ee.encryptFor(to, body);
+    await post(
+        '/api/chat/message', {'to': to, 'type': 'text', 'body': encrypted});
   }
 
   static Future<void> sendSignal(String to, Map<String, dynamic> signal) async {

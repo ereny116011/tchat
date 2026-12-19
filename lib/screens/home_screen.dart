@@ -80,7 +80,9 @@ class _HomeScreenState extends State<HomeScreen> {
             await Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => IncomingCallScreen(
-                    from: name, offerSdp: signal['sdp'].toString()),
+                    from: name,
+                    offerSdp: signal['sdp'].toString(),
+                    video: signal['video'] == true),
               ),
             );
             return;

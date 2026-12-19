@@ -1,0 +1,102 @@
+import 'dart:convert';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'api.dart';
+
+/// Uçtan uca şifreli mesajlaşma (tasarım + iskelet, varsayılan KAPALI).
+///
+/// Tasarım:
+/// - Her cihaz X25519 anahtar çifti üretir. Özel anahtar yalnızca cihazda
+///   (flutter_secure_storage), açık anahtar sunucuda (/api/chat/keys).
+/// - İki taraf ECDH ile ortak sır türetir; HKDF-SHA256 ile AES-256-GCM
+///   anahtarına çevrilir. Her mesaj rastgele nonce ile şifrelenir.
+/// - Şifreli gövde biçimi: "e2ee1:<nonce b64>:<ciphertext+mac b64>".
+///   Sunucu yalnızca bu opak metni saklar; içeriği göremez.
+/// - Karşı tarafın anahtarı yoksa veya bayrak kapalıysa düz metne düşülür,
+///   böylece eski sürümler ve eski mesajlar okunmaya devam eder.
+/// - Sınırlar: anahtar doğrulama (güvenlik kodu) henüz yok; sunucu açık
+///   anahtarı değiştirirse MITM mümkün. Cihaz değişince eski mesajlar
+///   çözülemez. İleri gizlilik (ratchet) yok; bu ilk sürüm iskeletidir.
+class E2ee {
+  /// Kullanıcı test edip onaylamadan açılmayacak.
+  static const bool enabled = false;
+
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+  static const String _privateKeyKey = 'tchatE2eePrivateKey';
+  static final X25519 _x25519 = X25519();
+  static final AesGcm _aes = AesGcm.with256bits();
+  static final Hkdf _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+
+  static SimpleKeyPair? _keyPair;
+  static final Map<String, SecretKey> _sharedKeys = {};
+
+  static bool looksEncrypted(String body) => body.startsWith('e2ee1:');
+
+  /// Anahtar çiftini yükler/üretir ve açık anahtarı sunucuya yazar.
+  static Future<void> ensureKeys() async {
+    if (_keyPair != null) return;
+    final stored = await _storage.read(key: _privateKeyKey);
+    if (stored != null) {
+      _keyPair = await _x25519.newKeyPairFromSeed(base64Decode(stored));
+    } else {
+      _keyPair = await _x25519.newKeyPair();
+      final seed = await _keyPair!.extractPrivateKeyBytes();
+      await _storage.write(
+          key: _privateKeyKey, value: base64Encode(seed));
+    }
+    final publicKey = await _keyPair!.extractPublicKey();
+    await Api.post('/api/chat/keys',
+        {'publicKey': base64Encode(publicKey.bytes)});
+  }
+
+  static Future<SecretKey?> _sharedKeyFor(String peer) async {
+    if (_sharedKeys.containsKey(peer)) return _sharedKeys[peer];
+    await ensureKeys();
+    final data = await Api.get(
+        '/api/chat/keys?user=${Uri.encodeQueryComponent(peer)}');
+    final encoded = (data as Map)['publicKey']?.toString();
+    if (encoded == null || encoded.isEmpty) return null;
+    final remotePublic = SimplePublicKey(base64Decode(encoded),
+        type: KeyPairType.x25519);
+    final shared = await _x25519.sharedSecretKey(
+        keyPair: _keyPair!, remotePublicKey: remotePublic);
+    final derived = await _hkdf.deriveKey(
+      secretKey: shared,
+      info: utf8.encode('tchat-e2ee-v1'),
+    );
+    _sharedKeys[peer] = derived;
+    return derived;
+  }
+
+  /// Şifreler; bayrak kapalıysa veya karşı anahtar yoksa düz metin döner.
+  static Future<String> encryptFor(String peer, String plain) async {
+    if (!enabled) return plain;
+    final key = await _sharedKeyFor(peer);
+    if (key == null) return plain;
+    final box = await _aes.encrypt(utf8.encode(plain), secretKey: key);
+    return 'e2ee1:${base64Encode(box.nonce)}:'
+        '${base64Encode([...box.cipherText, ...box.mac.bytes])}';
+  }
+
+  /// Çözer; şifreli değilse aynen, çözülemezse yer tutucu döner.
+  static Future<String> decryptFrom(String peer, String body) async {
+    if (!looksEncrypted(body)) return body;
+    try {
+      final parts = body.split(':');
+      final key = await _sharedKeyFor(peer);
+      if (key == null) return '🔒 Şifreli mesaj (anahtar yok)';
+      final combined = base64Decode(parts[2]);
+      final box = SecretBox(
+        combined.sublist(0, combined.length - 16),
+        nonce: base64Decode(parts[1]),
+        mac: Mac(combined.sublist(combined.length - 16)),
+      );
+      final clear = await _aes.decrypt(box, secretKey: key);
+      return utf8.decode(clear);
+    } catch (_) {
+      return '🔒 Şifreli mesaj çözülemedi';
+    }
+  }
+}

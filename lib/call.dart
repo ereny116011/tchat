@@ -21,8 +21,15 @@ class CallManager {
 
   RTCPeerConnection? _pc;
   MediaStream? _localStream;
+  MediaStream? _remoteStream;
   String? peer;
   bool muted = false;
+  bool video = false;
+  bool cameraOn = false;
+  final RTCVideoRenderer localRenderer = RTCVideoRenderer();
+  final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
+  bool _renderersReady = false;
+  void Function()? onRemoteStream;
   final Set<String> _seenSignals = {};
   Timer? _pollTimer;
   int _callStartedAt = 0;
@@ -43,12 +50,40 @@ class CallManager {
     return status.isGranted || status.isLimited;
   }
 
+  Future<bool> _cameraPermission() async {
+    final status = await Permission.camera.request();
+    return status.isGranted || status.isLimited;
+  }
+
+  Future<void> _initRenderers() async {
+    if (_renderersReady) return;
+    await localRenderer.initialize();
+    await remoteRenderer.initialize();
+    _renderersReady = true;
+  }
+
   Future<RTCPeerConnection> _createPc(String peerUser) async {
     final pc = await createPeerConnection(_config);
+    await _initRenderers();
     _localStream = await navigator.mediaDevices.getUserMedia({
       'audio': true,
-      'video': false,
+      'video': video
+          ? {
+              'facingMode': 'user',
+              'width': {'ideal': 640},
+              'height': {'ideal': 480},
+            }
+          : false,
     });
+    cameraOn = video;
+    localRenderer.srcObject = _localStream;
+    pc.onTrack = (event) {
+      if (event.streams.isNotEmpty) {
+        _remoteStream = event.streams.first;
+        remoteRenderer.srcObject = _remoteStream;
+        onRemoteStream?.call();
+      }
+    };
     for (final track in _localStream!.getTracks()) {
       await pc.addTrack(track, _localStream!);
     }
@@ -74,31 +109,44 @@ class CallManager {
   }
 
   /// Arayan taraf: offer gönderir, answer/ICE için yoklamaya başlar.
-  Future<void> startCall(String peerUser) async {
+  Future<void> startCall(String peerUser, {bool video = false}) async {
     if (!await _micPermission()) {
       throw Exception('Mikrofon izni gerekli.');
     }
+    if (video && !await _cameraPermission()) {
+      throw Exception('Kamera izni gerekli.');
+    }
     peer = peerUser;
     muted = false;
+    this.video = video;
     _callStartedAt = DateTime.now().millisecondsSinceEpoch;
     _pc = await _createPc(peerUser);
-    final offer = await _pc!.createOffer({'offerToReceiveAudio': true});
+    final offer = await _pc!.createOffer(
+        {'offerToReceiveAudio': true, 'offerToReceiveVideo': video});
     await _pc!.setLocalDescription(offer);
-    await Api.sendSignal(peerUser, {'kind': 'offer', 'sdp': offer.sdp});
+    // video bayrağı yeni; eski sürüm bilinmeyen alanı yok sayar (sesli açar).
+    await Api.sendSignal(
+        peerUser, {'kind': 'offer', 'sdp': offer.sdp, 'video': video});
     _startPolling();
   }
 
   /// Aranan taraf: gelen offer'ı kabul eder.
-  Future<void> acceptCall(String peerUser, String offerSdp) async {
+  Future<void> acceptCall(String peerUser, String offerSdp,
+      {bool video = false}) async {
     if (!await _micPermission()) {
       throw Exception('Mikrofon izni gerekli.');
     }
+    if (video && !await _cameraPermission()) {
+      throw Exception('Kamera izni gerekli.');
+    }
     peer = peerUser;
     muted = false;
+    this.video = video;
     _callStartedAt = DateTime.now().millisecondsSinceEpoch;
     _pc = await _createPc(peerUser);
     await _pc!.setRemoteDescription(RTCSessionDescription(offerSdp, 'offer'));
-    final answer = await _pc!.createAnswer({'offerToReceiveAudio': true});
+    final answer = await _pc!.createAnswer(
+        {'offerToReceiveAudio': true, 'offerToReceiveVideo': video});
     await _pc!.setLocalDescription(answer);
     await Api.sendSignal(peerUser, {'kind': 'answer', 'sdp': answer.sdp});
     _startPolling();
@@ -157,6 +205,20 @@ class CallManager {
     }
   }
 
+  void toggleCamera() {
+    cameraOn = !cameraOn;
+    for (final track in _localStream?.getVideoTracks() ?? []) {
+      track.enabled = cameraOn;
+    }
+  }
+
+  Future<void> switchCamera() async {
+    final tracks = _localStream?.getVideoTracks() ?? [];
+    if (tracks.isNotEmpty) {
+      await Helper.switchCamera(tracks.first);
+    }
+  }
+
   void toggleMute() {
     muted = !muted;
     for (final track in _localStream?.getAudioTracks() ?? []) {
@@ -176,6 +238,13 @@ class CallManager {
     }
     await _localStream?.dispose();
     _localStream = null;
+    _remoteStream = null;
+    if (_renderersReady) {
+      localRenderer.srcObject = null;
+      remoteRenderer.srcObject = null;
+    }
+    video = false;
+    cameraOn = false;
     await _pc?.close();
     _pc = null;
     peer = null;
@@ -187,8 +256,12 @@ class CallManager {
 class IncomingCallScreen extends StatelessWidget {
   final String from;
   final String offerSdp;
+  final bool video;
   const IncomingCallScreen(
-      {super.key, required this.from, required this.offerSdp});
+      {super.key,
+      required this.from,
+      required this.offerSdp,
+      this.video = false});
 
   @override
   Widget build(BuildContext context) {
@@ -208,7 +281,7 @@ class IncomingCallScreen extends StatelessWidget {
                 style:
                     const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            const Text('Sesli arama...'),
+            Text(video ? 'Görüntülü arama...' : 'Sesli arama...'),
             const SizedBox(height: 48),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -228,7 +301,7 @@ class IncomingCallScreen extends StatelessWidget {
                   backgroundColor: const Color(0xFF16A34A),
                   onPressed: () async {
                     try {
-                      await CallManager.instance.acceptCall(from, offerSdp);
+                      await CallManager.instance.acceptCall(from, offerSdp, video: video);
                       if (context.mounted) {
                         Navigator.of(context).pushReplacement(
                           MaterialPageRoute(
@@ -243,7 +316,7 @@ class IncomingCallScreen extends StatelessWidget {
                       }
                     }
                   },
-                  child: const Icon(Icons.call, color: Colors.white),
+                  child: Icon(video ? Icons.videocam : Icons.call, color: Colors.white),
                 ),
               ],
             ),
@@ -277,6 +350,9 @@ class _CallScreenState extends State<CallScreen> {
     CallManager.instance.onEnded = () {
       if (mounted) Navigator.of(context).maybePop();
     };
+    CallManager.instance.onRemoteStream = () {
+      if (mounted) setState(() {});
+    };
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_connected && mounted) setState(() => _seconds++);
     });
@@ -296,7 +372,94 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final muted = CallManager.instance.muted;
+    final manager = CallManager.instance;
+    final muted = manager.muted;
+    final controls = Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        FloatingActionButton(
+          heroTag: 'mute',
+          onPressed: () {
+            manager.toggleMute();
+            setState(() {});
+          },
+          child: Icon(muted ? Icons.mic_off : Icons.mic),
+        ),
+        if (manager.video) ...[
+          const SizedBox(width: 24),
+          FloatingActionButton(
+            heroTag: 'camera',
+            onPressed: () {
+              manager.toggleCamera();
+              setState(() {});
+            },
+            child:
+                Icon(manager.cameraOn ? Icons.videocam : Icons.videocam_off),
+          ),
+          const SizedBox(width: 24),
+          FloatingActionButton(
+            heroTag: 'switchCamera',
+            onPressed: () => manager.switchCamera(),
+            child: const Icon(Icons.cameraswitch),
+          ),
+        ],
+        const SizedBox(width: 24),
+        FloatingActionButton(
+          heroTag: 'hangup',
+          backgroundColor: Colors.red,
+          onPressed: () async {
+            await manager.endCall();
+            if (context.mounted) Navigator.of(context).maybePop();
+          },
+          child: const Icon(Icons.call_end, color: Colors.white),
+        ),
+      ],
+    );
+    if (manager.video) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        body: SafeArea(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: RTCVideoView(manager.remoteRenderer,
+                    objectFit:
+                        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+              ),
+              Positioned(
+                right: 16,
+                top: 16,
+                width: 110,
+                height: 150,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: RTCVideoView(manager.localRenderer,
+                      mirror: true,
+                      objectFit:
+                          RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 32,
+                child: Column(
+                  children: [
+                    Text(
+                        _connected
+                            ? '${widget.peer} · $_duration'
+                            : 'Bağlanıyor...',
+                        style: const TextStyle(color: Colors.white)),
+                    const SizedBox(height: 16),
+                    controls,
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -318,29 +481,7 @@ class _CallScreenState extends State<CallScreen> {
             const SizedBox(height: 8),
             Text(_connected ? _duration : 'Bağlanıyor...'),
             const SizedBox(height: 48),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                FloatingActionButton(
-                  heroTag: 'mute',
-                  onPressed: () {
-                    CallManager.instance.toggleMute();
-                    setState(() {});
-                  },
-                  child: Icon(muted ? Icons.mic_off : Icons.mic),
-                ),
-                const SizedBox(width: 48),
-                FloatingActionButton(
-                  heroTag: 'hangup',
-                  backgroundColor: Colors.red,
-                  onPressed: () async {
-                    await CallManager.instance.endCall();
-                    if (context.mounted) Navigator.of(context).maybePop();
-                  },
-                  child: const Icon(Icons.call_end, color: Colors.white),
-                ),
-              ],
-            ),
+            controls,
           ],
         ),
       ),
