@@ -64,7 +64,7 @@ jobs:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > /tmp/release.keystore
+          printf '%s' "$KEYSTORE_B64" | tr -d ' \n\r\t' | base64 -d > /tmp/release.keystore
           BT=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)
           for apk in build/app/outputs/flutter-apk/*.apk; do
             name=$(basename "$apk" .apk)
@@ -112,7 +112,7 @@ jobs:
           PFX_B64: ${{ secrets.WINDOWS_PFX_B64 }}
           PFX_PASS: ${{ secrets.WINDOWS_PFX_PASS }}
         run: |
-          [IO.File]::WriteAllBytes('cert.pfx', [Convert]::FromBase64String($env:PFX_B64))
+          [IO.File]::WriteAllBytes('cert.pfx', [Convert]::FromBase64String(($env:PFX_B64 -replace '\s','')))
           $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
           & $signtool sign /f cert.pfx /p $env:PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 build\windows\x64\runner\Release\tchat.exe
       - name: Zip yap
