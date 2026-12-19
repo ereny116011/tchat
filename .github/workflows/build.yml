@@ -61,10 +61,10 @@ jobs:
         run: flutter build apk --release --split-per-abi
       - name: APK'ları imzala
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
         run: |
-          printf '%s' "$KEYSTORE_B64" | tr -d ' \n\r\t' | base64 -d > /tmp/release.keystore
+          base64 -d signing/android.keystore.enc.b64 > /tmp/release.keystore.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in /tmp/release.keystore.enc -out /tmp/release.keystore -pass env:KEYSTORE_PASS
           BT=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)
           for apk in build/app/outputs/flutter-apk/*.apk; do
             name=$(basename "$apk" .apk)
@@ -109,10 +109,9 @@ jobs:
       - name: Windows uygulamasını imzala
         shell: pwsh
         env:
-          PFX_B64: ${{ secrets.WINDOWS_PFX_B64 }}
           PFX_PASS: ${{ secrets.WINDOWS_PFX_PASS }}
         run: |
-          [IO.File]::WriteAllBytes('cert.pfx', [Convert]::FromBase64String(($env:PFX_B64 -replace '\s','')))
+          & "C:\Program Files\Git\usr\bin\openssl.exe" enc -d -base64 -aes-256-cbc -pbkdf2 -iter 600000 -in signing\windows.pfx.enc.b64 -out cert.pfx -pass env:PFX_PASS
           $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
           & $signtool sign /f cert.pfx /p $env:PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 build\windows\x64\runner\Release\tchat.exe
       - name: Zip yap
