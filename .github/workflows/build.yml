@@ -59,6 +59,19 @@ jobs:
       - run: flutter analyze --no-fatal-infos
       - name: APK derle (release, debug anahtarıyla imzalı)
         run: flutter build apk --release --split-per-abi
+      - name: APK'ları imzala
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > /tmp/release.keystore
+          BT=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)
+          for apk in build/app/outputs/flutter-apk/*.apk; do
+            name=$(basename "$apk" .apk)
+            "$BT/zipalign" -f -p 4 "$apk" "/tmp/$name-aligned.apk"
+            "$BT/apksigner" sign --ks /tmp/release.keystore --ks-pass "pass:$KEYSTORE_PASS" --key-pass "pass:$KEYSTORE_PASS" --out "build/app/outputs/flutter-apk/$name-signed.apk" "/tmp/$name-aligned.apk"
+            rm "$apk"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: tchat-pubspec-lock
@@ -93,14 +106,27 @@ jobs:
           dart run flutter_launcher_icons
       - name: Windows derle
         run: flutter build windows --release
+      - name: Windows uygulamasını imzala
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_PFX_B64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_PFX_PASS }}
+        run: |
+          [IO.File]::WriteAllBytes('cert.pfx', [Convert]::FromBase64String($env:PFX_B64))
+          $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+          & $signtool sign /f cert.pfx /p $env:PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 build\windows\x64\runner\Release\tchat.exe
       - name: Zip yap
         shell: pwsh
         run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath tchat-windows.zip
       - name: Setup (kurulum) yap
         shell: pwsh
+        env:
+          PFX_PASS: ${{ secrets.WINDOWS_PFX_PASS }}
         run: |
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+          $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+          & $signtool sign /f cert.pfx /p $env:PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 Output\TChat-Setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: tchat-windows
