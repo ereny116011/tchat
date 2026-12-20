@@ -531,8 +531,12 @@ class _SearchScreenState extends State<_SearchScreen> {
               itemBuilder: (context, i) {
                 final u = _results[i];
                 final status = u['friendStatus']?.toString() ?? 'none';
+                final isSelf = u['username'].toString().toLowerCase() ==
+                    (Api.username ?? '').toLowerCase();
                 Widget trailing;
-                if (status == 'accepted') {
+                if (isSelf) {
+                  trailing = const Text('Sen');
+                } else if (status == 'accepted') {
                   trailing = const Text('Arkadaş');
                 } else if (status == 'pending_out') {
                   trailing = const Text('İstek gönderildi');
