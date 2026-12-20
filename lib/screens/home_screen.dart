@@ -31,7 +31,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _refresh();
-    _timer = Timer.periodic(const Duration(seconds: 15), (_) => _refresh());
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) => _refresh());
   }
 
   @override

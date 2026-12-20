@@ -70,12 +70,17 @@ class CallManager {
     final pc = await createPeerConnection(_config);
     await _initRenderers();
     _localStream = await navigator.mediaDevices.getUserMedia({
-      'audio': true,
+      'audio': {
+        'echoCancellation': true,
+        'noiseSuppression': true,
+        'autoGainControl': true,
+      },
       'video': video
           ? {
               'facingMode': 'user',
-              'width': {'ideal': 640},
-              'height': {'ideal': 480},
+              'width': {'ideal': 1280},
+              'height': {'ideal': 720},
+              'frameRate': {'ideal': 30},
             }
           : false,
     });
@@ -90,6 +95,24 @@ class CallManager {
     };
     for (final track in _localStream!.getTracks()) {
       await pc.addTrack(track, _localStream!);
+    }
+    // Bit hızı tavanları: görüntü 2,5 Mbps, ses 128 kbps.
+    try {
+      for (final sender in await pc.getSenders()) {
+        final kind = sender.track?.kind;
+        if (kind == 'video') {
+          await sender.setParameters(RTCRtpParameters(encodings: [
+            RTCRtpEncoding(
+                maxBitrate: 2500000, minBitrate: 300000, maxFramerate: 30),
+          ]));
+        } else if (kind == 'audio') {
+          await sender.setParameters(RTCRtpParameters(encodings: [
+            RTCRtpEncoding(maxBitrate: 128000),
+          ]));
+        }
+      }
+    } catch (_) {
+      // Platform desteklemezse varsayılan hızlarla devam edilir.
     }
     pc.onIceCandidate = (candidate) {
       _ignore(Api.sendSignal(peerUser, {
@@ -115,6 +138,15 @@ class CallManager {
     return pc;
   }
 
+  /// Opus ses kalitesini yükseltir (128 kbps, FEC).
+  String _improveSdp(String? sdp) {
+    if (sdp == null) return '';
+    return sdp.replaceAllMapped(
+      RegExp(r'a=fmtp:(\d+) ([^\r\n]*useinbandfec=1[^\r\n]*)'),
+      (m) => 'a=fmtp:${m[1]} ${m[2]};maxaveragebitrate=128000;stereo=1',
+    );
+  }
+
   /// Arayan taraf: offer gönderir, answer/ICE için yoklamaya başlar.
   Future<void> startCall(String peerUser, {bool video = false}) async {
     if (!await _micPermission()) {
@@ -135,8 +167,8 @@ class CallManager {
         {'offerToReceiveAudio': true, 'offerToReceiveVideo': video});
     await _pc!.setLocalDescription(offer);
     // video bayrağı yeni; eski sürüm bilinmeyen alanı yok sayar (sesli açar).
-    await Api.sendSignal(
-        peerUser, {'kind': 'offer', 'sdp': offer.sdp, 'video': video});
+    await Api.sendSignal(peerUser,
+        {'kind': 'offer', 'sdp': _improveSdp(offer.sdp), 'video': video});
     _startPolling();
   }
 
@@ -161,7 +193,8 @@ class CallManager {
     final answer = await _pc!.createAnswer(
         {'offerToReceiveAudio': true, 'offerToReceiveVideo': video});
     await _pc!.setLocalDescription(answer);
-    await Api.sendSignal(peerUser, {'kind': 'answer', 'sdp': answer.sdp});
+    await Api.sendSignal(
+        peerUser, {'kind': 'answer', 'sdp': _improveSdp(answer.sdp)});
     _startPolling();
   }
 
@@ -186,7 +219,7 @@ class CallManager {
 
   void _startPolling() {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+    _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       final p = peer;
       if (p == null || _pc == null) return;
       try {

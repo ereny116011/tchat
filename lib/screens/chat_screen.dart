@@ -38,7 +38,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 15), (_) => _load());
+    _timer = Timer.periodic(const Duration(seconds: 2), (_) => _load());
   }
 
   @override
@@ -60,6 +60,16 @@ class _ChatScreenState extends State<ChatScreen> {
       for (final m in fresh) {
         if (m['type'] == 'signal') continue;
         if (_ids.add(m['id'].toString())) {
+          // İyimser (geçici) kopyası varsa kaldır, sunucudaki aslı kalır.
+          if (m['from'] == Api.username) {
+            final tmpIndex = _messages.indexWhere((t) =>
+                t['id'].toString().startsWith('tmp-') &&
+                t['body'] == m['body']);
+            if (tmpIndex >= 0) {
+              _ids.remove(_messages[tmpIndex]['id'].toString());
+              _messages.removeAt(tmpIndex);
+            }
+          }
           _messages.add(m);
           added = true;
         }
@@ -88,12 +98,29 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _input.text.trim();
     if (text.isEmpty || _sending) return;
     _input.clear();
-    setState(() => _sending = true);
+    // İyimser gösterim: mesaj sunucu cevabını beklemeden ekranda belirir.
+    final tmpId = 'tmp-${DateTime.now().millisecondsSinceEpoch}';
+    setState(() {
+      _sending = true;
+      _ids.add(tmpId);
+      _messages.add({
+        'id': tmpId,
+        'from': Api.username,
+        'type': 'text',
+        'body': text,
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+      });
+    });
+    _scrollToBottom();
     try {
       await Api.sendText(widget.peer, text);
       await _load();
     } catch (e) {
       if (mounted) {
+        setState(() {
+          _ids.remove(tmpId);
+          _messages.removeWhere((m) => m['id'] == tmpId);
+        });
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
       }
