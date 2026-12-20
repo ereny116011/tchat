@@ -219,6 +219,26 @@ class Api {
         .toList();
   }
 
+  static Future<Map<String, dynamic>> messagesWithReceipts(String withUser,
+      {int after = 0}) async {
+    final data = await get(
+        '/api/chat/messages?with=${Uri.encodeQueryComponent(withUser)}&after=$after&receipts=1');
+    final map = Map<String, dynamic>.from(data as Map);
+    final list = (map['messages'] as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    for (final m in list) {
+      if (m['type'] == 'text' && m['body'] is String) {
+        m['body'] = await E2ee.decryptFrom(withUser, m['body'].toString());
+      }
+    }
+    return {
+      'messages': list,
+      'peerDeliveredAt': (map['peerDeliveredAt'] as num?)?.toInt() ?? 0,
+      'peerReadAt': (map['peerReadAt'] as num?)?.toInt() ?? 0,
+    };
+  }
+
   static Future<List<Map<String, dynamic>>> messages(String withUser,
       {int after = 0}) async {
     final data = await get(

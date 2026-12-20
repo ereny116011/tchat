@@ -6,7 +6,10 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../call.dart';
 import '../call_history.dart';
+import '../settings.dart';
+import '../sounds.dart';
 import 'chat_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final VoidCallback onLoggedOut;
@@ -23,6 +26,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> _conversations = [];
   Map<String, dynamic> _friendsData = {};
   List<Map<String, dynamic>> _callHistory = [];
+  int _lastUnreadTotal = -1;
   Timer? _timer;
   final Set<String> _seenOffers = {};
   int _signalSince = DateTime.now().millisecondsSinceEpoch;
@@ -46,6 +50,12 @@ class _HomeScreenState extends State<HomeScreen> {
       final friends = await Api.friends();
       final history = await CallHistory.load();
       if (!mounted) return;
+      final unreadTotal = convs.fold<int>(
+          0, (sum, c) => sum + ((c['unread'] as num?)?.toInt() ?? 0));
+      if (_lastUnreadTotal >= 0 && unreadTotal > _lastUnreadTotal) {
+        Sounds.play(AppSettings.instance.notificationSound);
+      }
+      _lastUnreadTotal = unreadTotal;
       setState(() {
         _conversations = convs;
         _friendsData = friends;
@@ -121,6 +131,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 _refresh();
               },
             ),
+          IconButton(
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Ayarlar',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.brightness_6),
             tooltip: 'Tema',

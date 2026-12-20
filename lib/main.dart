@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'settings.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
 
@@ -17,7 +18,6 @@ class TChatApp extends StatefulWidget {
 }
 
 class _TChatAppState extends State<TChatApp> {
-  ThemeMode _themeMode = ThemeMode.system;
   bool _loading = true;
   bool _loggedIn = false;
 
@@ -28,6 +28,7 @@ class _TChatAppState extends State<TChatApp> {
   }
 
   Future<void> _restoreSession() async {
+    await AppSettings.instance.load();
     await Api.loadToken();
     if (Api.token != null) {
       try {
@@ -44,7 +45,7 @@ class _TChatAppState extends State<TChatApp> {
 
   ThemeData _theme(Brightness brightness) {
     final scheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF16A34A),
+      seedColor: AppSettings.instance.seedColor,
       brightness: brightness,
     );
     return ThemeData(
@@ -60,26 +61,32 @@ class _TChatAppState extends State<TChatApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    return AnimatedBuilder(
+      animation: AppSettings.instance,
+      builder: (context, _) => MaterialApp(
       title: 'TChat',
       debugShowCheckedModeBanner: false,
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
-      themeMode: _themeMode,
+      themeMode: AppSettings.instance.themeMode,
       home: _loading
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : _loggedIn
               ? HomeScreen(
                   onLoggedOut: () => setState(() => _loggedIn = false),
-                  onToggleTheme: () => setState(() {
-                    _themeMode = _themeMode == ThemeMode.dark
-                        ? ThemeMode.light
-                        : ThemeMode.dark;
-                  }),
+                  onToggleTheme: () {
+                    final settings = AppSettings.instance;
+                    settings.themeMode =
+                        settings.themeMode == ThemeMode.dark
+                            ? ThemeMode.light
+                            : ThemeMode.dark;
+                    settings.save();
+                  },
                 )
               : AuthScreen(
                   onLoggedIn: () => setState(() => _loggedIn = true),
                 ),
+      ),
     );
   }
 }

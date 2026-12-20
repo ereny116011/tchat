@@ -11,6 +11,8 @@ import 'package:video_player/video_player.dart';
 import '../api.dart';
 import '../e2ee.dart';
 import '../call.dart';
+import '../settings.dart';
+import '../sounds.dart';
 
 class ChatScreen extends StatefulWidget {
   final String peer;
@@ -30,6 +32,9 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _sending = false;
   bool _searching = false;
   final _searchInput = TextEditingController();
+  int _peerDeliveredAt = 0;
+  int _peerReadAt = 0;
+  bool _firstLoad = true;
   List<int> _matchIndexes = [];
   int _currentMatch = -1;
   final Map<String, GlobalKey> _messageKeys = {};
@@ -55,7 +60,16 @@ class _ChatScreenState extends State<ChatScreen> {
       final after = _messages.isEmpty
           ? 0
           : (_messages.last['createdAt'] as num?)?.toInt() ?? 0;
-      final fresh = await Api.messages(widget.peer, after: after);
+      final result =
+          await Api.messagesWithReceipts(widget.peer, after: after);
+      final fresh = result['messages'] as List<Map<String, dynamic>>;
+      final delivered = result['peerDeliveredAt'] as int;
+      final read = result['peerReadAt'] as int;
+      if (delivered != _peerDeliveredAt || read != _peerReadAt) {
+        _peerDeliveredAt = delivered;
+        _peerReadAt = read;
+        if (mounted) setState(() {});
+      }
       var added = false;
       for (final m in fresh) {
         if (m['type'] == 'signal') continue;
@@ -74,6 +88,13 @@ class _ChatScreenState extends State<ChatScreen> {
           added = true;
         }
       }
+      if (added &&
+          !_firstLoad &&
+          fresh.any((m) =>
+              m['from'] != Api.username && m['type'] != 'signal')) {
+        Sounds.play(AppSettings.instance.notificationSound);
+      }
+      _firstLoad = false;
       if (added && mounted) {
         _messages.sort((a, b) => ((a['createdAt'] as num?) ?? 0)
             .compareTo((b['createdAt'] as num?) ?? 0));
@@ -112,6 +133,7 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     });
     _scrollToBottom();
+    Sounds.play(AppSettings.instance.sendSound);
     try {
       await Api.sendText(widget.peer, text);
       await _load();
@@ -396,6 +418,30 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Color _bubbleTextColor(BuildContext context, bool mine) {
+    final bg = mine
+        ? AppSettings.instance.myBubbleColor
+        : (AppSettings.instance.peerBubbleCustom
+            ? AppSettings.instance.peerBubbleColor
+            : Theme.of(context).colorScheme.surfaceContainerHighest);
+    return bg.computeLuminance() > 0.55 ? Colors.black87 : Colors.white;
+  }
+
+  /// WhatsApp tarzı tikler: tek = gitti, çift = teslim, mavi çift = okundu.
+  Widget _tickIcon(Map<String, dynamic> m) {
+    if (m['id'].toString().startsWith('tmp-')) {
+      return const Icon(Icons.access_time, size: 14, color: Colors.white70);
+    }
+    final createdAt = (m['createdAt'] as num?)?.toInt() ?? 0;
+    if (_peerReadAt >= createdAt && createdAt > 0) {
+      return const Icon(Icons.done_all, size: 16, color: Color(0xFF53BDEB));
+    }
+    if (_peerDeliveredAt >= createdAt && createdAt > 0) {
+      return const Icon(Icons.done_all, size: 16, color: Colors.white70);
+    }
+    return const Icon(Icons.done, size: 16, color: Colors.white70);
+  }
+
   Widget _bubble(Map<String, dynamic> m, int index) {
     final mine = m['from'] == Api.username;
     final time = DateTime.fromMillisecondsSinceEpoch(
@@ -427,8 +473,10 @@ class _ChatScreenState extends State<ChatScreen> {
             maxWidth: MediaQuery.of(context).size.width * 0.75),
         decoration: BoxDecoration(
           color: mine
-              ? const Color(0xFF16A34A)
-              : Theme.of(context).colorScheme.surfaceContainerHighest,
+              ? AppSettings.instance.myBubbleColor
+              : (AppSettings.instance.peerBubbleCustom
+                  ? AppSettings.instance.peerBubbleColor
+                  : Theme.of(context).colorScheme.surfaceContainerHighest),
           borderRadius: BorderRadius.circular(16),
           border: isCurrentMatch
               ? Border.all(color: Colors.amber, width: 3)
@@ -440,16 +488,24 @@ class _ChatScreenState extends State<ChatScreen> {
           children: [
             DefaultTextStyle(
               style: TextStyle(
-                  color: mine
-                      ? Colors.white
-                      : Theme.of(context).colorScheme.onSurface),
+                  color: _bubbleTextColor(context, mine)),
               child: content,
             ),
             const SizedBox(height: 2),
-            Text(timeText,
-                style: TextStyle(
-                    fontSize: 11,
-                    color: mine ? Colors.white70 : Colors.grey)),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(timeText,
+                    style: TextStyle(
+                        fontSize: 11,
+                        color: _bubbleTextColor(context, mine)
+                            .withValues(alpha: 0.75))),
+                if (mine) ...[
+                  const SizedBox(width: 4),
+                  _tickIcon(m),
+                ],
+              ],
+            ),
           ],
         ),
       ),

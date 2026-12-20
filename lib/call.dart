@@ -7,6 +7,8 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'api.dart';
 import 'call_history.dart';
+import 'settings.dart';
+import 'sounds.dart';
 
 /// 1-1 sesli arama. Sinyalleşme (offer/answer/ICE) sohbet API'si üzerinden
 /// type=signal mesajlarıyla yapılır; medya WebRTC ile cihazlar arasında akar.
@@ -353,6 +355,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   @override
   void initState() {
     super.initState();
+    Sounds.startRing(AppSettings.instance.ringtone);
     _timeout = Timer(const Duration(seconds: 45), () async {
       await CallManager.instance.recordMissed(from, video: video);
       if (mounted) Navigator.of(context).maybePop();
@@ -362,6 +365,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   @override
   void dispose() {
     _timeout?.cancel();
+    Sounds.stopRing();
     super.dispose();
   }
 
