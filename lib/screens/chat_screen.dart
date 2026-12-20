@@ -28,6 +28,11 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scroll = ScrollController();
   Timer? _timer;
   bool _sending = false;
+  bool _searching = false;
+  final _searchInput = TextEditingController();
+  List<int> _matchIndexes = [];
+  int _currentMatch = -1;
+  final Map<String, GlobalKey> _messageKeys = {};
 
   @override
   void initState() {
@@ -40,6 +45,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void dispose() {
     _timer?.cancel();
     _input.dispose();
+    _searchInput.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -172,12 +178,95 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  void _runSearch(String query) {
+    final q = query.trim().toLowerCase();
+    final matches = <int>[];
+    if (q.isNotEmpty) {
+      for (var i = 0; i < _messages.length; i++) {
+        final m = _messages[i];
+        if (m['type'] == 'text' &&
+            (m['body']?.toString().toLowerCase().contains(q) ?? false)) {
+          matches.add(i);
+        }
+      }
+    }
+    setState(() {
+      _matchIndexes = matches;
+      _currentMatch = matches.isEmpty ? -1 : matches.length - 1;
+    });
+    _jumpToCurrentMatch();
+  }
+
+  void _jumpToCurrentMatch() {
+    if (_currentMatch < 0 || _currentMatch >= _matchIndexes.length) return;
+    final index = _matchIndexes[_currentMatch];
+    final key = _messageKeys[_messages[index]['id'].toString()];
+    final ctx = key?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(ctx,
+          alignment: 0.4, duration: const Duration(milliseconds: 300));
+    }
+  }
+
+  void _stepMatch(int delta) {
+    if (_matchIndexes.isEmpty) return;
+    setState(() {
+      _currentMatch =
+          (_currentMatch + delta) % _matchIndexes.length;
+      if (_currentMatch < 0) _currentMatch += _matchIndexes.length;
+    });
+    _jumpToCurrentMatch();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.peer),
-        actions: [
+        title: _searching
+            ? TextField(
+                controller: _searchInput,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: 'Sohbette ara...',
+                  border: InputBorder.none,
+                ),
+                onChanged: _runSearch,
+              )
+            : Text(widget.peer),
+        actions: _searching
+            ? [
+                Center(
+                  child: Text(_matchIndexes.isEmpty
+                      ? '0/0'
+                      : '${_currentMatch + 1}/${_matchIndexes.length}'),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.keyboard_arrow_up),
+                  tooltip: 'Önceki sonuç',
+                  onPressed: () => _stepMatch(-1),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.keyboard_arrow_down),
+                  tooltip: 'Sonraki sonuç',
+                  onPressed: () => _stepMatch(1),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: 'Aramayı kapat',
+                  onPressed: () => setState(() {
+                    _searching = false;
+                    _searchInput.clear();
+                    _matchIndexes = [];
+                    _currentMatch = -1;
+                  }),
+                ),
+              ]
+            : [
+          IconButton(
+            icon: const Icon(Icons.search),
+            tooltip: 'Sohbette ara',
+            onPressed: () => setState(() => _searching = true),
+          ),
           IconButton(
             icon: const Icon(Icons.lock),
             tooltip: 'Güvenlik kodu',
@@ -223,7 +312,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     controller: _scroll,
                     padding: const EdgeInsets.all(12),
                     itemCount: _messages.length,
-                    itemBuilder: (context, i) => _bubble(_messages[i]),
+                    itemBuilder: (context, i) => _bubble(_messages[i], i),
                   ),
           ),
           SafeArea(
@@ -280,7 +369,7 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _bubble(Map<String, dynamic> m) {
+  Widget _bubble(Map<String, dynamic> m, int index) {
     final mine = m['from'] == Api.username;
     final time = DateTime.fromMillisecondsSinceEpoch(
         (m['createdAt'] as num?)?.toInt() ?? 0);
@@ -296,7 +385,13 @@ class _ChatScreenState extends State<ChatScreen> {
     } else {
       content = Text(m['body']?.toString() ?? '');
     }
+    final isCurrentMatch = _searching &&
+        _currentMatch >= 0 &&
+        _currentMatch < _matchIndexes.length &&
+        _matchIndexes[_currentMatch] == index;
     return Align(
+      key: _messageKeys.putIfAbsent(
+          m['id'].toString(), () => GlobalKey()),
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 3),
@@ -308,6 +403,9 @@ class _ChatScreenState extends State<ChatScreen> {
               ? const Color(0xFF16A34A)
               : Theme.of(context).colorScheme.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(16),
+          border: isCurrentMatch
+              ? Border.all(color: Colors.amber, width: 3)
+              : null,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,

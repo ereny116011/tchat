@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../call.dart';
+import '../call_history.dart';
 import 'chat_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -21,6 +22,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
   List<Map<String, dynamic>> _conversations = [];
   Map<String, dynamic> _friendsData = {};
+  List<Map<String, dynamic>> _callHistory = [];
   Timer? _timer;
   final Set<String> _seenOffers = {};
   int _signalSince = DateTime.now().millisecondsSinceEpoch;
@@ -42,10 +44,12 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final convs = await Api.conversations();
       final friends = await Api.friends();
+      final history = await CallHistory.load();
       if (!mounted) return;
       setState(() {
         _conversations = convs;
         _friendsData = friends;
+        _callHistory = history;
       });
       await _checkIncomingCalls(friends);
     } catch (e) {
@@ -108,6 +112,15 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         title: const Text('TChat'),
         actions: [
+          if (_tab == 1 && _callHistory.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.delete_outline),
+              tooltip: 'Arama geçmişini temizle',
+              onPressed: () async {
+                await CallHistory.clear();
+                _refresh();
+              },
+            ),
           IconButton(
             icon: const Icon(Icons.brightness_6),
             tooltip: 'Tema',
@@ -130,13 +143,26 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      body: _tab == 0 ? _conversationsTab() : _friendsTab(),
+      body: _tab == 0
+          ? _conversationsTab()
+          : (_tab == 1 ? _callsTab() : _friendsTab()),
+      floatingActionButton: _tab == 2
+          ? null
+          : FloatingActionButton(
+              backgroundColor: const Color(0xFF16A34A),
+              tooltip: _tab == 0 ? 'Yeni sohbet' : 'Yeni arama',
+              onPressed: () => _pickFriend(callMode: _tab == 1),
+              child: Icon(_tab == 0 ? Icons.chat : Icons.add_call,
+                  color: Colors.white),
+            ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: [
           const NavigationDestination(
               icon: Icon(Icons.chat_bubble_outline), label: 'Sohbetler'),
+          const NavigationDestination(
+              icon: Icon(Icons.call_outlined), label: 'Aramalar'),
           NavigationDestination(
             icon: Badge(
               isLabelVisible: _incomingCount > 0,
@@ -202,6 +228,129 @@ class _HomeScreenState extends State<HomeScreen> {
             );
             _refresh();
           },
+        );
+      },
+    );
+  }
+
+  Future<void> _openChat(String peer) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ChatScreen(peer: peer)),
+    );
+    _refresh();
+  }
+
+  Future<void> _startCall(String peer, {bool video = false}) async {
+    try {
+      await CallManager.instance.startCall(peer, video: video);
+      if (mounted) {
+        await Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => CallScreen(peer: peer)),
+        );
+      }
+      _refresh();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  /// Yeni sohbet / yeni arama: arkadaş listesinden kişi seçtirir.
+  Future<void> _pickFriend({required bool callMode}) async {
+    final friends = _listOf(_friendsData['friends']);
+    if (friends.isEmpty) {
+      setState(() => _tab = 2);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Önce arkadaş eklemelisin.')));
+      return;
+    }
+    final picked = await Navigator.of(context).push<Map<String, dynamic>>(
+      MaterialPageRoute(
+        builder: (_) => _PickFriendScreen(
+            title: callMode ? 'Yeni arama' : 'Yeni sohbet',
+            friends: friends,
+            callMode: callMode),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final peer = picked['peer'].toString();
+    if (callMode) {
+      await _startCall(peer, video: picked['video'] == true);
+    } else {
+      await _openChat(peer);
+    }
+  }
+
+  String _callStatusText(Map<String, dynamic> e) {
+    final at = DateTime.fromMillisecondsSinceEpoch(
+        (e['at'] as num?)?.toInt() ?? 0);
+    final now = DateTime.now();
+    final sameDay =
+        at.year == now.year && at.month == now.month && at.day == now.day;
+    final date = sameDay
+        ? 'Bugün'
+        : '${at.day.toString().padLeft(2, '0')}.${at.month.toString().padLeft(2, '0')}.${at.year}';
+    final time =
+        '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+    final direction = e['direction'] == 'incoming' ? 'Gelen' : 'Giden';
+    final kind = e['video'] == true ? 'görüntülü' : 'sesli';
+    final status = switch (e['status']) {
+      'missed' => 'cevapsız',
+      'rejected' => 'reddedildi',
+      'no_answer' => 'cevap yok',
+      _ => '',
+    };
+    final dur = (e['durationSec'] as num?)?.toInt() ?? 0;
+    final durText = dur > 0
+        ? ' · ${(dur ~/ 60).toString().padLeft(2, '0')}:${(dur % 60).toString().padLeft(2, '0')}'
+        : '';
+    return '$direction $kind arama${status.isEmpty ? '' : ' · $status'}$durText\n$date $time';
+  }
+
+  Widget _callsTab() {
+    if (_callHistory.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+              'Henüz arama yok.\nSağ alttaki düğmeden sesli veya görüntülü arama başlatabilirsin.',
+              textAlign: TextAlign.center),
+        ),
+      );
+    }
+    return ListView.builder(
+      itemCount: _callHistory.length,
+      itemBuilder: (context, i) {
+        final e = _callHistory[i];
+        final peer = e['peer'].toString();
+        final missed =
+            e['status'] == 'missed' || e['status'] == 'rejected';
+        return ListTile(
+          leading: _avatar(peer, null),
+          title: Text(peer,
+              style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: missed ? Colors.red : null)),
+          subtitle: Text(_callStatusText(e)),
+          isThreeLine: true,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.call, color: Color(0xFF16A34A)),
+                tooltip: 'Sesli ara',
+                onPressed: () => _startCall(peer),
+              ),
+              IconButton(
+                icon: const Icon(Icons.videocam, color: Color(0xFF16A34A)),
+                tooltip: 'Görüntülü ara',
+                onPressed: () => _startCall(peer, video: true),
+              ),
+            ],
+          ),
+          onTap: () => _openChat(peer),
         );
       },
     );
@@ -437,6 +586,65 @@ class _SearchScreenState extends State<_SearchScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+
+/// Yeni sohbet / yeni arama için arkadaş seçme ekranı.
+class _PickFriendScreen extends StatelessWidget {
+  final String title;
+  final List<Map<String, dynamic>> friends;
+  final bool callMode;
+  const _PickFriendScreen(
+      {required this.title, required this.friends, required this.callMode});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: ListView.builder(
+        itemCount: friends.length,
+        itemBuilder: (context, i) {
+          final f = friends[i];
+          final name = f['username'].toString();
+          final icon = f['icon']?.toString();
+          return ListTile(
+            leading: CircleAvatar(
+              backgroundColor: const Color(0xFF16A34A),
+              foregroundImage: (icon != null && icon.startsWith('http'))
+                  ? NetworkImage(icon)
+                  : null,
+              child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
+                  style: const TextStyle(color: Colors.white)),
+            ),
+            title: Text(name),
+            trailing: callMode
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.call,
+                            color: Color(0xFF16A34A)),
+                        tooltip: 'Sesli ara',
+                        onPressed: () => Navigator.of(context)
+                            .pop({'peer': name, 'video': false}),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.videocam,
+                            color: Color(0xFF16A34A)),
+                        tooltip: 'Görüntülü ara',
+                        onPressed: () => Navigator.of(context)
+                            .pop({'peer': name, 'video': true}),
+                      ),
+                    ],
+                  )
+                : null,
+            onTap: () =>
+                Navigator.of(context).pop({'peer': name, 'video': false}),
+          );
+        },
       ),
     );
   }

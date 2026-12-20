@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'api.dart';
+import 'call_history.dart';
 
 /// 1-1 sesli arama. Sinyalleşme (offer/answer/ICE) sohbet API'si üzerinden
 /// type=signal mesajlarıyla yapılır; medya WebRTC ile cihazlar arasında akar.
@@ -35,6 +36,9 @@ class CallManager {
   int _callStartedAt = 0;
   void Function()? onConnected;
   void Function()? onEnded;
+  String _direction = 'outgoing';
+  int _connectedAtMs = 0;
+  bool _recorded = true;
 
   bool get inCall => _pc != null;
 
@@ -97,6 +101,9 @@ class CallManager {
     };
     pc.onConnectionState = (state) {
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        if (_connectedAtMs == 0) {
+          _connectedAtMs = DateTime.now().millisecondsSinceEpoch;
+        }
         onConnected?.call();
       }
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
@@ -119,6 +126,9 @@ class CallManager {
     peer = peerUser;
     muted = false;
     this.video = video;
+    _direction = 'outgoing';
+    _connectedAtMs = 0;
+    _recorded = false;
     _callStartedAt = DateTime.now().millisecondsSinceEpoch;
     _pc = await _createPc(peerUser);
     final offer = await _pc!.createOffer(
@@ -142,6 +152,9 @@ class CallManager {
     peer = peerUser;
     muted = false;
     this.video = video;
+    _direction = 'incoming';
+    _connectedAtMs = 0;
+    _recorded = false;
     _callStartedAt = DateTime.now().millisecondsSinceEpoch;
     _pc = await _createPc(peerUser);
     await _pc!.setRemoteDescription(RTCSessionDescription(offerSdp, 'offer'));
@@ -152,8 +165,23 @@ class CallManager {
     _startPolling();
   }
 
-  Future<void> rejectCall(String peerUser) async {
+  Future<void> rejectCall(String peerUser, {bool video = false}) async {
+    await CallHistory.add(
+        peer: peerUser,
+        video: video,
+        direction: 'incoming',
+        status: 'rejected',
+        durationSec: 0);
     await _ignore(Api.sendSignal(peerUser, {'kind': 'reject'}));
+  }
+
+  Future<void> recordMissed(String peerUser, {bool video = false}) async {
+    await CallHistory.add(
+        peer: peerUser,
+        video: video,
+        direction: 'incoming',
+        status: 'missed',
+        durationSec: 0);
   }
 
   void _startPolling() {
@@ -227,6 +255,21 @@ class CallManager {
   }
 
   Future<void> endCall({bool notifyPeer = true}) async {
+    if (!_recorded && peer != null) {
+      _recorded = true;
+      final durationSec = _connectedAtMs == 0
+          ? 0
+          : (DateTime.now().millisecondsSinceEpoch - _connectedAtMs) ~/ 1000;
+      await CallHistory.add(
+        peer: peer!,
+        video: video,
+        direction: _direction,
+        status: durationSec > 0
+            ? 'completed'
+            : (_direction == 'incoming' ? 'missed' : 'no_answer'),
+        durationSec: durationSec,
+      );
+    }
     _pollTimer?.cancel();
     _pollTimer = null;
     final p = peer;
@@ -252,8 +295,8 @@ class CallManager {
   }
 }
 
-/// Gelen arama ekranı.
-class IncomingCallScreen extends StatelessWidget {
+/// Gelen arama ekranı. 45 saniye cevaplanmazsa cevapsız sayılır.
+class IncomingCallScreen extends StatefulWidget {
   final String from;
   final String offerSdp;
   final bool video;
@@ -262,6 +305,32 @@ class IncomingCallScreen extends StatelessWidget {
       required this.from,
       required this.offerSdp,
       this.video = false});
+
+  @override
+  State<IncomingCallScreen> createState() => _IncomingCallScreenState();
+}
+
+class _IncomingCallScreenState extends State<IncomingCallScreen> {
+  Timer? _timeout;
+
+  String get from => widget.from;
+  String get offerSdp => widget.offerSdp;
+  bool get video => widget.video;
+
+  @override
+  void initState() {
+    super.initState();
+    _timeout = Timer(const Duration(seconds: 45), () async {
+      await CallManager.instance.recordMissed(from, video: video);
+      if (mounted) Navigator.of(context).maybePop();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timeout?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -290,7 +359,7 @@ class IncomingCallScreen extends StatelessWidget {
                   heroTag: 'reject',
                   backgroundColor: Colors.red,
                   onPressed: () async {
-                    await CallManager.instance.rejectCall(from);
+                    await CallManager.instance.rejectCall(from, video: video);
                     if (context.mounted) Navigator.of(context).pop();
                   },
                   child: const Icon(Icons.call_end, color: Colors.white),
@@ -355,6 +424,12 @@ class _CallScreenState extends State<CallScreen> {
     };
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_connected && mounted) setState(() => _seconds++);
+    });
+    Timer(const Duration(seconds: 45), () async {
+      if (!_connected && mounted) {
+        await CallManager.instance.endCall();
+        if (mounted) Navigator.of(context).maybePop();
+      }
     });
   }
 
