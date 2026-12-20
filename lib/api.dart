@@ -11,6 +11,10 @@ import 'e2ee.dart';
 /// Turbolu Worker API istemcisi. Hesaplar turboluweb/TFORUM ile ortaktır.
 class Api {
   static const String base = 'https://turbolu-api.vercel.app';
+  // Sosyal giriş Cloudflare'da yürür (sağlayıcı anahtarları orada);
+  // açılan oturum ana API'de geçerli oturumla değiştirilir (köprü).
+  static const String oauthBase =
+      'https://shrill-salad-a498.ereny116011.workers.dev';
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
 
   static String? token;
@@ -132,7 +136,7 @@ class Api {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     try {
       final redirectUri = 'http://127.0.0.1:${server.port}/oauth';
-      final startUrl = Uri.parse('$base/api/auth/oauth/$provider/start')
+      final startUrl = Uri.parse('$oauthBase/api/auth/oauth/$provider/start')
           .replace(queryParameters: {'redirect_uri': redirectUri});
       if (!await launchUrl(startUrl, mode: LaunchMode.externalApplication)) {
         throw ApiException('Tarayıcı açılamadı.', 0);
@@ -151,9 +155,21 @@ class Api {
         throw ApiException(
             params['message'] ?? 'Giriş iptal edildi.', 0);
       }
-      final data = await post('/api/auth/oauth/exchange',
-          {'code': params['code'], 'remember': remember});
-      final map = Map<String, dynamic>.from(data as Map);
+      final exchangeRes = await http.post(
+        Uri.parse('$oauthBase/api/auth/oauth/exchange'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(
+            {'code': params['code'], 'remember': remember}),
+      );
+      final exchangeData = _decode(exchangeRes);
+      var map = Map<String, dynamic>.from(exchangeData as Map);
+      try {
+        final bridged = await post('/api/auth/bridge',
+            {'token': map['token'], 'remember': remember});
+        map = Map<String, dynamic>.from(bridged as Map);
+      } catch (_) {
+        // Köprü başarısızsa Cloudflare oturumuyla devam edilir.
+      }
       await saveToken(
           map['token'].toString(), map['username'].toString(), remember);
       return map;
