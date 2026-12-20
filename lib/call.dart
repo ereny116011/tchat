@@ -128,6 +128,7 @@ class CallManager {
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         if (_connectedAtMs == 0) {
           _connectedAtMs = DateTime.now().millisecondsSinceEpoch;
+          Sounds.play('discord-katil');
         }
         onConnected?.call();
       }
@@ -290,6 +291,7 @@ class CallManager {
   }
 
   Future<void> endCall({bool notifyPeer = true}) async {
+    if (_connectedAtMs != 0) Sounds.play('discord-ayril');
     if (!_recorded && peer != null) {
       _recorded = true;
       final durationSec = _connectedAtMs == 0

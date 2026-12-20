@@ -15,6 +15,10 @@ class Sounds {
     'melodi': 'Melodi',
     'klasik': 'Klasik zil',
     'kus': 'Kuş',
+    'discord-mesaj': 'Discord mesajı',
+    'discord-zil': 'Discord zili',
+    'discord-katil': 'Discord katılma',
+    'discord-ayril': 'Discord ayrılma',
   };
 
   // Nota dizileri: (frekans Hz, süre sn)
@@ -41,6 +45,17 @@ class Sounds {
       (1567.98, 0.09),
       (2637, 0.16),
     ],
+    // Discord tarzı sesler (benzeri sentezlenir, özgün dosyalar değil).
+    'discord-mesaj': [(659.25, 0.09), (987.77, 0.16)],
+    'discord-zil': [
+      (783.99, 0.18),
+      (659.25, 0.18),
+      (783.99, 0.18),
+      (1046.5, 0.3),
+      (0, 0.35),
+    ],
+    'discord-katil': [(523.25, 0.1), (783.99, 0.1), (1046.5, 0.18)],
+    'discord-ayril': [(1046.5, 0.1), (783.99, 0.1), (523.25, 0.18)],
   };
 
   static final AudioPlayer _player = AudioPlayer();
