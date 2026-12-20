@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
 import '../api.dart';
+import '../settings.dart';
 
 class AuthScreen extends StatefulWidget {
   final VoidCallback onLoggedIn;
@@ -19,6 +20,7 @@ class _AuthScreenState extends State<AuthScreen> {
   final _username = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
+  bool _showPassword = false;
 
   @override
   void dispose() {
@@ -76,8 +78,20 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final seed = AppSettings.instance.seedColor;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      body: SafeArea(
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: isDark
+                ? [seed.withValues(alpha: 0.35), const Color(0xFF0B141A)]
+                : [seed.withValues(alpha: 0.22), const Color(0xFFF7F8F7)],
+          ),
+        ),
+        child: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -89,18 +103,29 @@ class _AuthScreenState extends State<AuthScreen> {
                 children: [
                   Center(
                     child: Container(
-                      width: 72,
-                      height: 72,
+                      width: 84,
+                      height: 84,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF16A34A),
-                        borderRadius: BorderRadius.circular(18),
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            seed,
+                            Color.lerp(seed, Colors.black, 0.25)!,
+                          ],
+                        ),
+                        borderRadius: BorderRadius.circular(26),
+                        boxShadow: [
+                          BoxShadow(
+                            color: seed.withValues(alpha: 0.45),
+                            blurRadius: 24,
+                            offset: const Offset(0, 10),
+                          ),
+                        ],
                       ),
                       alignment: Alignment.center,
-                      child: const Text('T',
-                          style: TextStyle(
-                              fontSize: 40,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white)),
+                      child: const Icon(Icons.chat_bubble,
+                          size: 44, color: Colors.white),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -130,7 +155,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     controller: _username,
                     decoration: const InputDecoration(
                       labelText: 'Kullanıcı adı',
-                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.person_outline),
                     ),
                     autocorrect: false,
                     textInputAction: TextInputAction.next,
@@ -141,7 +166,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       controller: _email,
                       decoration: const InputDecoration(
                         labelText: 'E-posta',
-                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.mail_outline),
                       ),
                       keyboardType: TextInputType.emailAddress,
                       autocorrect: false,
@@ -151,11 +176,19 @@ class _AuthScreenState extends State<AuthScreen> {
                   const SizedBox(height: 14),
                   TextField(
                     controller: _password,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Parola',
-                      border: OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      suffixIcon: IconButton(
+                        icon: Icon(_showPassword
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined),
+                        tooltip: _showPassword ? 'Parolayı gizle' : 'Parolayı göster',
+                        onPressed: () =>
+                            setState(() => _showPassword = !_showPassword),
+                      ),
                     ),
-                    obscureText: true,
+                    obscureText: !_showPassword,
                     onSubmitted: (_) => _busy ? null : _submit(),
                   ),
                   if (!_registerMode)
@@ -168,15 +201,31 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   if (_error != null) ...[
                     const SizedBox(height: 8),
-                    Text(_error!,
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.error)),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .errorContainer,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.error_outline,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onErrorContainer),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text(_error!)),
+                        ],
+                      ),
+                    ),
                   ],
                   const SizedBox(height: 18),
                   FilledButton(
                     onPressed: _busy ? null : _submit,
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF16A34A),
+                      backgroundColor: seed,
                       padding: const EdgeInsets.symmetric(vertical: 16),
                     ),
                     child: Text(_busy
@@ -216,6 +265,7 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
             ),
           ),
+        ),
         ),
       ),
     );

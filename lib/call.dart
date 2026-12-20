@@ -371,23 +371,38 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final seed = AppSettings.instance.seedColor;
     return Scaffold(
-      body: SafeArea(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircleAvatar(
-              radius: 48,
-              backgroundColor: const Color(0xFF16A34A),
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Color.lerp(seed, Colors.black, 0.45)!,
+              const Color(0xFF0B141A),
+            ],
+          ),
+        ),
+        child: SafeArea(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CircleAvatar(
+                radius: 52,
+                backgroundColor: seed,
               child: Text(from.isNotEmpty ? from[0].toUpperCase() : '?',
                   style: const TextStyle(fontSize: 40, color: Colors.white)),
             ),
             const SizedBox(height: 20),
             Text(from,
-                style:
-                    const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+                style: const TextStyle(
+                    fontSize: 27,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white)),
             const SizedBox(height: 8),
-            Text(video ? 'Görüntülü arama...' : 'Sesli arama...'),
+            Text(video ? 'Görüntülü arama...' : 'Sesli arama...',
+                style: const TextStyle(color: Colors.white70, fontSize: 16)),
             const SizedBox(height: 48),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -404,7 +419,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
                 const SizedBox(width: 48),
                 FloatingActionButton(
                   heroTag: 'accept',
-                  backgroundColor: const Color(0xFF16A34A),
+                  backgroundColor: AppSettings.instance.seedColor,
                   onPressed: () async {
                     try {
                       await CallManager.instance.acceptCall(from, offerSdp, video: video);
@@ -426,7 +441,8 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
                 ),
               ],
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -572,29 +588,47 @@ class _CallScreenState extends State<CallScreen> {
         ),
       );
     }
+    final seed = AppSettings.instance.seedColor;
     return Scaffold(
-      body: SafeArea(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircleAvatar(
-              radius: 48,
-              backgroundColor: const Color(0xFF16A34A),
-              child: Text(
-                  widget.peer.isNotEmpty
-                      ? widget.peer[0].toUpperCase()
-                      : '?',
-                  style: const TextStyle(fontSize: 40, color: Colors.white)),
-            ),
-            const SizedBox(height: 20),
-            Text(widget.peer,
-                style:
-                    const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            Text(_connected ? _duration : 'Bağlanıyor...'),
-            const SizedBox(height: 48),
-            controls,
-          ],
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Color.lerp(seed, Colors.black, 0.45)!,
+              const Color(0xFF0B141A),
+            ],
+          ),
+        ),
+        child: SafeArea(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CircleAvatar(
+                radius: 52,
+                backgroundColor: seed,
+                child: Text(
+                    widget.peer.isNotEmpty
+                        ? widget.peer[0].toUpperCase()
+                        : '?',
+                    style:
+                        const TextStyle(fontSize: 42, color: Colors.white)),
+              ),
+              const SizedBox(height: 22),
+              Text(widget.peer,
+                  style: const TextStyle(
+                      fontSize: 27,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white)),
+              const SizedBox(height: 8),
+              Text(_connected ? _duration : 'Bağlanıyor...',
+                  style:
+                      const TextStyle(color: Colors.white70, fontSize: 16)),
+              const SizedBox(height: 52),
+              controls,
+            ],
+          ),
         ),
       ),
     );

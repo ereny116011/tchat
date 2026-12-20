@@ -27,6 +27,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Map<String, dynamic> _friendsData = {};
   List<Map<String, dynamic>> _callHistory = [];
   int _lastUnreadTotal = -1;
+  String _chatQuery = '';
   Timer? _timer;
   final Set<String> _seenOffers = {};
   int _signalSince = DateTime.now().millisecondsSinceEpoch;
@@ -121,6 +122,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('TChat'),
+        titleSpacing: 20,
         actions: [
           if (_tab == 1 && _callHistory.isNotEmpty)
             IconButton(
@@ -166,7 +168,7 @@ class _HomeScreenState extends State<HomeScreen> {
       floatingActionButton: _tab == 2
           ? null
           : FloatingActionButton(
-              backgroundColor: const Color(0xFF16A34A),
+              backgroundColor: AppSettings.instance.seedColor,
               tooltip: _tab == 0 ? 'Yeni sohbet' : 'Yeni arama',
               onPressed: () => _pickFriend(callMode: _tab == 1),
               child: Icon(_tab == 0 ? Icons.chat : Icons.add_call,
@@ -194,30 +196,70 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _avatar(String name, String? icon) {
+    final seed = AppSettings.instance.seedColor;
     return CircleAvatar(
-      backgroundColor: const Color(0xFF16A34A),
+      radius: 26,
+      backgroundColor: seed.withValues(alpha: 0.16),
       foregroundImage:
           (icon != null && icon.startsWith('http')) ? NetworkImage(icon) : null,
       child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
-          style: const TextStyle(color: Colors.white)),
+          style: TextStyle(
+              color: seed, fontSize: 19, fontWeight: FontWeight.w800)),
     );
   }
 
   Widget _conversationsTab() {
-    if (_conversations.isEmpty) {
-      return const Center(
+    final query = _chatQuery.trim().toLowerCase();
+    final visible = query.isEmpty
+        ? _conversations
+        : _conversations
+            .where((c) =>
+                c['with'].toString().toLowerCase().contains(query) ||
+                (c['lastText']?.toString().toLowerCase().contains(query) ??
+                    false))
+            .toList();
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 820),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              child: TextField(
+                onChanged: (v) => setState(() => _chatQuery = v),
+                decoration: const InputDecoration(
+                  hintText: 'Sohbetlerde ara',
+                  prefixIcon: Icon(Icons.search),
+                  isDense: true,
+                ),
+              ),
+            ),
+            Expanded(child: _conversationList(visible)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _conversationList(List<Map<String, dynamic>> visible) {
+    if (visible.isEmpty) {
+      return Center(
         child: Padding(
-          padding: EdgeInsets.all(24),
+          padding: const EdgeInsets.all(24),
           child: Text(
-              'Henüz sohbet yok.\nArkadaşlar sekmesinden arkadaş ekleyip mesajlaşmaya başla.',
+              _chatQuery.isEmpty
+                  ? 'Henüz sohbet yok.\nArkadaşlar sekmesinden arkadaş ekleyip mesajlaşmaya başla.'
+                  : 'Aramanla eşleşen sohbet yok.',
               textAlign: TextAlign.center),
         ),
       );
     }
-    return ListView.builder(
-      itemCount: _conversations.length,
+    return ListView.separated(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      itemCount: visible.length,
+      separatorBuilder: (_, __) => const Divider(indent: 88, endIndent: 16),
       itemBuilder: (context, i) {
-        final c = _conversations[i];
+        final c = visible[i];
         final unread = (c['unread'] as num?)?.toInt() ?? 0;
         final lastAt = (c['lastAt'] as num?)?.toInt() ?? 0;
         final time = DateTime.fromMillisecondsSinceEpoch(lastAt);
@@ -225,17 +267,41 @@ class _HomeScreenState extends State<HomeScreen> {
           leading: _avatar(c['with'].toString(), c['icon']?.toString()),
           title: Text(c['with'].toString(),
               style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text(c['lastText']?.toString() ?? '',
-              maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+              (c['lastFrom'] == Api.username ? 'Sen: ' : '') +
+                  (c['lastText']?.toString() ?? ''),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis),
           trailing: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
                   '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight:
+                          unread > 0 ? FontWeight.w800 : FontWeight.w500,
+                      color: unread > 0
+                          ? AppSettings.instance.seedColor
+                          : Colors.grey)),
+              const SizedBox(height: 5),
               if (unread > 0)
-                Badge(label: Text('$unread')),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppSettings.instance.seedColor,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text('$unread',
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800)),
+                )
+              else
+                const SizedBox(height: 18),
             ],
           ),
           onTap: () async {
@@ -327,6 +393,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _callsTab() {
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 820),
+        child: _callsList(),
+      ),
+    );
+  }
+
+  Widget _callsList() {
     if (_callHistory.isEmpty) {
       return const Center(
         child: Padding(
@@ -356,12 +431,12 @@ class _HomeScreenState extends State<HomeScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               IconButton(
-                icon: const Icon(Icons.call, color: Color(0xFF16A34A)),
+                icon: Icon(Icons.call, color: AppSettings.instance.seedColor),
                 tooltip: 'Sesli ara',
                 onPressed: () => _startCall(peer),
               ),
               IconButton(
-                icon: const Icon(Icons.videocam, color: Color(0xFF16A34A)),
+                icon: Icon(Icons.videocam, color: AppSettings.instance.seedColor),
                 tooltip: 'Görüntülü ara',
                 onPressed: () => _startCall(peer, video: true),
               ),
@@ -374,6 +449,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _friendsTab() {
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 820),
+        child: _friendsList(),
+      ),
+    );
+  }
+
+  Widget _friendsList() {
     final friends = _listOf(_friendsData['friends']);
     final incoming = _listOf(_friendsData['incoming']);
     final outgoing = _listOf(_friendsData['outgoing']);
@@ -388,7 +472,7 @@ class _HomeScreenState extends State<HomeScreen> {
             _refresh();
           },
           style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF16A34A)),
+              backgroundColor: AppSettings.instance.seedColor),
           icon: const Icon(Icons.person_add),
           label: const Text('Arkadaş Ara ve Ekle'),
         ),
@@ -406,7 +490,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
-                    icon: const Icon(Icons.check, color: Color(0xFF16A34A)),
+                    icon: Icon(Icons.check, color: AppSettings.instance.seedColor),
                     tooltip: 'Kabul et',
                     onPressed: () async {
                       await Api.friendAction(
@@ -584,18 +668,18 @@ class _SearchScreenState extends State<_SearchScreen> {
                       }
                     },
                     style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF16A34A)),
+                        backgroundColor: AppSettings.instance.seedColor),
                     child: const Text('Ekle'),
                   );
                 }
                 return ListTile(
                   leading: CircleAvatar(
-                    backgroundColor: const Color(0xFF16A34A),
+                    backgroundColor: AppSettings.instance.seedColor.withValues(alpha: 0.16),
                     child: Text(
                         u['username'].toString().isNotEmpty
                             ? u['username'].toString()[0].toUpperCase()
                             : '?',
-                        style: const TextStyle(color: Colors.white)),
+                        style: TextStyle(color: AppSettings.instance.seedColor, fontWeight: FontWeight.w800)),
                   ),
                   title: Text(u['username'].toString()),
                   subtitle: u['isAdmin'] == true
@@ -633,12 +717,12 @@ class _PickFriendScreen extends StatelessWidget {
           final icon = f['icon']?.toString();
           return ListTile(
             leading: CircleAvatar(
-              backgroundColor: const Color(0xFF16A34A),
+              backgroundColor: AppSettings.instance.seedColor.withValues(alpha: 0.16),
               foregroundImage: (icon != null && icon.startsWith('http'))
                   ? NetworkImage(icon)
                   : null,
               child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
-                  style: const TextStyle(color: Colors.white)),
+                  style: TextStyle(color: AppSettings.instance.seedColor, fontWeight: FontWeight.w800)),
             ),
             title: Text(name),
             trailing: callMode
@@ -646,15 +730,15 @@ class _PickFriendScreen extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
-                        icon: const Icon(Icons.call,
-                            color: Color(0xFF16A34A)),
+                        icon: Icon(Icons.call,
+                            color: AppSettings.instance.seedColor),
                         tooltip: 'Sesli ara',
                         onPressed: () => Navigator.of(context)
                             .pop({'peer': name, 'video': false}),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.videocam,
-                            color: Color(0xFF16A34A)),
+                        icon: Icon(Icons.videocam,
+                            color: AppSettings.instance.seedColor),
                         tooltip: 'Görüntülü ara',
                         onPressed: () => Navigator.of(context)
                             .pop({'peer': name, 'video': true}),

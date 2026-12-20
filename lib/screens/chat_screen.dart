@@ -271,6 +271,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: 0,
         title: _searching
             ? TextField(
                 controller: _searchInput,
@@ -281,7 +282,46 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
                 onChanged: _runSearch,
               )
-            : Text(widget.peer),
+            : Row(
+                children: [
+                  CircleAvatar(
+                    radius: 19,
+                    backgroundColor: AppSettings.instance.seedColor
+                        .withValues(alpha: 0.16),
+                    child: Text(
+                        widget.peer.isNotEmpty
+                            ? widget.peer[0].toUpperCase()
+                            : '?',
+                        style: TextStyle(
+                            color: AppSettings.instance.seedColor,
+                            fontWeight: FontWeight.w800)),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(widget.peer,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 17.5,
+                                fontWeight: FontWeight.w700)),
+                        const Row(
+                          children: [
+                            Icon(Icons.lock, size: 11, color: Colors.grey),
+                            SizedBox(width: 3),
+                            Text('uçtan uca şifreli',
+                                style: TextStyle(
+                                    fontSize: 11.5, color: Colors.grey)),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
         actions: _searching
             ? [
                 Center(
@@ -352,18 +392,28 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: _messages.isEmpty
-                ? const Center(child: Text('Henüz mesaj yok. İlk mesajı sen yaz.'))
-                : ListView.builder(
-                    controller: _scroll,
-                    padding: const EdgeInsets.all(12),
-                    itemCount: _messages.length,
-                    itemBuilder: (context, i) => _bubble(_messages[i], i),
-                  ),
-          ),
+      body: Container(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF0B141A)
+            : const Color(0xFFECE5DD),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 860),
+            child: Column(
+              children: [
+                Expanded(
+                  child: _messages.isEmpty
+                      ? const Center(
+                          child: Text('Henüz mesaj yok. İlk mesajı sen yaz.'))
+                      : ListView.builder(
+                          controller: _scroll,
+                          cacheExtent: 5000,
+                          padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
+                          itemCount: _messages.length,
+                          itemBuilder: (context, i) =>
+                              _messageWithDate(i),
+                        ),
+                ),
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
@@ -386,13 +436,27 @@ class _ChatScreenState extends State<ChatScreen> {
                   Expanded(
                     child: TextField(
                       controller: _input,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         hintText: 'Mesaj yaz...',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.all(Radius.circular(24)),
+                        filled: true,
+                        fillColor:
+                            Theme.of(context).brightness == Brightness.dark
+                                ? const Color(0xFF1F2C34)
+                                : Colors.white,
+                        border: const OutlineInputBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(26)),
+                          borderSide: BorderSide.none,
                         ),
-                        contentPadding:
-                            EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        enabledBorder: const OutlineInputBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(26)),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: const OutlineInputBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(26)),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 18, vertical: 13),
                       ),
                       minLines: 1,
                       maxLines: 4,
@@ -403,9 +467,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   FilledButton(
                     onPressed: _sending ? null : _sendText,
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF16A34A),
+                      backgroundColor: AppSettings.instance.seedColor,
                       shape: const CircleBorder(),
-                      padding: const EdgeInsets.all(14),
+                      padding: const EdgeInsets.all(15),
                     ),
                     child: const Icon(Icons.send, color: Colors.white),
                   ),
@@ -413,7 +477,10 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
-        ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -428,18 +495,66 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   /// WhatsApp tarzı tikler: tek = gitti, çift = teslim, mavi çift = okundu.
-  Widget _tickIcon(Map<String, dynamic> m) {
+  Widget _tickIcon(BuildContext context, Map<String, dynamic> m) {
+    final dim = _bubbleTextColor(context, true).withValues(alpha: 0.7);
     if (m['id'].toString().startsWith('tmp-')) {
-      return const Icon(Icons.access_time, size: 14, color: Colors.white70);
+      return Icon(Icons.access_time, size: 14, color: dim);
     }
     final createdAt = (m['createdAt'] as num?)?.toInt() ?? 0;
     if (_peerReadAt >= createdAt && createdAt > 0) {
       return const Icon(Icons.done_all, size: 16, color: Color(0xFF53BDEB));
     }
     if (_peerDeliveredAt >= createdAt && createdAt > 0) {
-      return const Icon(Icons.done_all, size: 16, color: Colors.white70);
+      return Icon(Icons.done_all, size: 16, color: dim);
     }
-    return const Icon(Icons.done, size: 16, color: Colors.white70);
+    return Icon(Icons.done, size: 16, color: dim);
+  }
+
+  Widget _messageWithDate(int index) {
+    final m = _messages[index];
+    final at = DateTime.fromMillisecondsSinceEpoch(
+        (m['createdAt'] as num?)?.toInt() ?? 0);
+    var showDate = index == 0;
+    if (!showDate) {
+      final prev = DateTime.fromMillisecondsSinceEpoch(
+          (_messages[index - 1]['createdAt'] as num?)?.toInt() ?? 0);
+      showDate = at.year != prev.year ||
+          at.month != prev.month ||
+          at.day != prev.day;
+    }
+    if (!showDate) return _bubble(m, index);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(at.year, at.month, at.day);
+    final label = day == today
+        ? 'Bugün'
+        : day == today.subtract(const Duration(days: 1))
+            ? 'Dün'
+            : '${at.day.toString().padLeft(2, '0')}.${at.month.toString().padLeft(2, '0')}.${at.year}';
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Column(
+      children: [
+        Container(
+          margin: const EdgeInsets.symmetric(vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF1F2C34) : Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.06),
+                blurRadius: 3,
+                offset: const Offset(0, 1),
+              ),
+            ],
+          ),
+          child: Text(label,
+              style:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+        ),
+        _bubble(m, index),
+      ],
+    );
   }
 
   Widget _bubble(Map<String, dynamic> m, int index) {
@@ -472,12 +587,24 @@ class _ChatScreenState extends State<ChatScreen> {
         constraints: BoxConstraints(
             maxWidth: MediaQuery.of(context).size.width * 0.75),
         decoration: BoxDecoration(
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.07),
+              blurRadius: 3,
+              offset: const Offset(0, 1),
+            ),
+          ],
           color: mine
               ? AppSettings.instance.myBubbleColor
               : (AppSettings.instance.peerBubbleCustom
                   ? AppSettings.instance.peerBubbleColor
                   : Theme.of(context).colorScheme.surfaceContainerHighest),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(18),
+            topRight: const Radius.circular(18),
+            bottomLeft: Radius.circular(mine ? 18 : 4),
+            bottomRight: Radius.circular(mine ? 4 : 18),
+          ),
           border: isCurrentMatch
               ? Border.all(color: Colors.amber, width: 3)
               : null,
@@ -502,7 +629,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             .withValues(alpha: 0.75))),
                 if (mine) ...[
                   const SizedBox(width: 4),
-                  _tickIcon(m),
+                  _tickIcon(context, m),
                 ],
               ],
             ),
