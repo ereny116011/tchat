@@ -1,5 +1,10 @@
-import 'package:flutter/material.dart';
+import 'dart:convert';
 
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../api.dart';
+import '../avatar.dart';
 import '../settings.dart';
 import '../sounds.dart';
 
@@ -19,6 +24,8 @@ class SettingsScreen extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
               children: [
+                const _SectionTitle('Profil', Icons.person_outline),
+                const _ProfileCard(),
                 const _SectionTitle('Tema', Icons.palette_outlined),
                 Card(
                   child: Padding(
@@ -152,7 +159,7 @@ class SettingsScreen extends StatelessWidget {
                 const Padding(
                   padding: EdgeInsets.only(top: 28),
                   child: Center(
-                    child: Text('TChat sürüm 1.0.29',
+                    child: Text('TChat sürüm 2.0.0',
                         style: TextStyle(color: Colors.grey, fontSize: 12.5)),
                   ),
                 ),
@@ -510,6 +517,163 @@ class _SoundRow extends StatelessWidget {
           Sounds.play(picked);
         }
       },
+    );
+  }
+}
+
+
+/// Profil fotoğrafı ve durum yazısı (sunucuda chat:profile).
+class _ProfileCard extends StatefulWidget {
+  const _ProfileCard();
+
+  @override
+  State<_ProfileCard> createState() => _ProfileCardState();
+}
+
+class _ProfileCardState extends State<_ProfileCard> {
+  final _status = TextEditingController();
+  String _photo = '';
+  bool _loading = true;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _status.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final profile = await Api.chatProfile();
+      if (!mounted) return;
+      setState(() {
+        _status.text = profile['status']?.toString() ?? '';
+        _photo = profile['photo']?.toString() ?? '';
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _pickPhoto() async {
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 256,
+      maxHeight: 256,
+      imageQuality: 70,
+    );
+    if (picked == null) return;
+    final bytes = await picked.readAsBytes();
+    if (bytes.length > 200000) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Fotoğraf çok büyük, daha küçük bir tane seç.')));
+      }
+      return;
+    }
+    final lower = picked.path.toLowerCase();
+    final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
+    final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
+    await _save(photo: dataUri);
+  }
+
+  Future<void> _save({String? photo}) async {
+    setState(() => _busy = true);
+    try {
+      await Api.saveChatProfile(
+          status: _status.text.trim(), photo: photo);
+      if (!mounted) return;
+      if (photo != null) setState(() => _photo = photo);
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Profil kaydedildi.')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Card(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                UserAvatar(
+                    name: Api.username ?? '?', photo: _photo, radius: 34),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(Api.username ?? '',
+                          style: const TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _busy ? null : _pickPhoto,
+                            icon: const Icon(Icons.photo_camera_outlined,
+                                size: 18),
+                            label: const Text('Fotoğraf seç'),
+                          ),
+                          if (_photo.isNotEmpty)
+                            TextButton(
+                              onPressed:
+                                  _busy ? null : () => _save(photo: ''),
+                              child: const Text('Kaldır'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _status,
+              maxLength: 100,
+              decoration: const InputDecoration(
+                labelText: 'Durum yazısı',
+                hintText: 'Örn. Müsaitim',
+                prefixIcon: Icon(Icons.short_text),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _busy ? null : () => _save(),
+                child: Text(_busy ? 'Kaydediliyor...' : 'Profili kaydet'),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

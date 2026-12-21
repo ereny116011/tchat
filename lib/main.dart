@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'chat_prefs.dart';
+import 'notifications.dart';
 import 'settings.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
@@ -29,6 +31,8 @@ class _TChatAppState extends State<TChatApp> {
 
   Future<void> _restoreSession() async {
     await AppSettings.instance.load();
+    await ChatPrefs.load();
+    await Notifications.init();
     await Api.loadToken();
     if (Api.token != null) {
       try {

@@ -8,13 +8,19 @@ kullanılır. Google, Microsoft, Xbox ve GitHub ile de giriş yapılabilir.
 
 ## Özellikler
 
-- Arkadaş ekleme, yazılı mesaj, fotoğraf ve video gönderme
+- Arkadaş ekleme, yazılı mesaj, fotoğraf, video ve sesli mesaj gönderme
+- Grup sohbeti (üye ekleme/çıkarma, gruptan ayrılma)
+- Mesaj cevaplama, emoji tepkisi, düzenleme, silme ve iletme
+- Çevrimiçi durumu, son görülme ve "yazıyor..." göstergesi
+- Profil fotoğrafı ve durum yazısı
+- Sohbet sabitleme, arşivleme ve sessize alma
+- Uygulama açıkken sistem bildirimi (kapalıyken push yok)
 - Sesli ve görüntülü arama (WebRTC, cihazlar arasında)
 - Aramalar sekmesi: arama geçmişi, cevapsız aramalar, tekrar arama
 - Sohbet içinde kelime arama, sohbet listesinde arama
 - WhatsApp tarzı tikler: tek tik gönderildi, çift tik teslim edildi,
   mavi çift tik okundu
-- Uçtan uca şifreli metin mesajları (X25519 + HKDF + AES-256-GCM;
+- Uçtan uca şifreli birebir metin mesajları (grup mesajları şifreli değildir; X25519 + HKDF + AES-256-GCM;
   özel anahtar cihazda kalır, güvenlik kodu sohbette görülebilir)
 - Ayarlar: bildirim sesi, arama zili ve mesaj gönderme sesi seçimi
 - Renkli temalar, aydınlık/karanlık mod ve kendi temanı oluşturma

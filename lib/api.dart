@@ -219,6 +219,26 @@ class Api {
         .toList();
   }
 
+  static bool isGroupRef(String v) => v.startsWith('group:');
+
+  /// Şifreli metinleri cihazda çözer (grup mesajları düz metindir).
+  static Future<void> _decryptMessages(
+      String withUser, List<Map<String, dynamic>> list) async {
+    if (isGroupRef(withUser)) return;
+    for (final m in list) {
+      if (m['type'] == 'text' && m['body'] is String &&
+          m['deleted'] != true) {
+        m['body'] = await E2ee.decryptFrom(withUser, m['body'].toString());
+      }
+      final reply = m['replyTo'];
+      if (reply is Map && reply['text'] is String) {
+        final r = Map<String, dynamic>.from(reply);
+        r['text'] = await E2ee.decryptFrom(withUser, r['text'].toString());
+        m['replyTo'] = r;
+      }
+    }
+  }
+
   static Future<Map<String, dynamic>> messagesWithReceipts(String withUser,
       {int after = 0}) async {
     final data = await get(
@@ -227,15 +247,20 @@ class Api {
     final list = (map['messages'] as List)
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
-    for (final m in list) {
-      if (m['type'] == 'text' && m['body'] is String) {
-        m['body'] = await E2ee.decryptFrom(withUser, m['body'].toString());
-      }
-    }
+    await _decryptMessages(withUser, list);
     return {
       'messages': list,
       'peerDeliveredAt': (map['peerDeliveredAt'] as num?)?.toInt() ?? 0,
       'peerReadAt': (map['peerReadAt'] as num?)?.toInt() ?? 0,
+      'presence': map['presence'] is Map
+          ? Map<String, dynamic>.from(map['presence'] as Map)
+          : null,
+      'profile': map['profile'] is Map
+          ? Map<String, dynamic>.from(map['profile'] as Map)
+          : null,
+      'group': map['group'] is Map
+          ? Map<String, dynamic>.from(map['group'] as Map)
+          : null,
     };
   }
 
@@ -246,19 +271,97 @@ class Api {
     final list = (data as List)
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
-    // Şifreli metinler cihazda çözülür; düz/eski mesajlar aynen kalır.
-    for (final m in list) {
-      if (m['type'] == 'text' && m['body'] is String) {
-        m['body'] = await E2ee.decryptFrom(withUser, m['body'].toString());
-      }
-    }
+    await _decryptMessages(withUser, list);
     return list;
   }
 
-  static Future<void> sendText(String to, String body) async {
-    final encrypted = await E2ee.encryptFor(to, body);
-    await post(
-        '/api/chat/message', {'to': to, 'type': 'text', 'body': encrypted});
+  static Future<Map<String, dynamic>?> _encryptReply(
+      String to, Map<String, dynamic>? replyTo) async {
+    if (replyTo == null) return null;
+    final text = replyTo['text']?.toString() ?? '';
+    return {
+      'id': replyTo['id'],
+      'from': replyTo['from'],
+      'text': isGroupRef(to) ? text : await E2ee.encryptFor(to, text),
+    };
+  }
+
+  static Future<void> sendText(String to, String body,
+      {Map<String, dynamic>? replyTo, bool forwarded = false}) async {
+    // Grup mesajları uçtan uca şifreli değildir (çok taraflı anahtar yok).
+    final payload = isGroupRef(to) ? body : await E2ee.encryptFor(to, body);
+    await post('/api/chat/message', {
+      'to': to,
+      'type': 'text',
+      'body': payload,
+      if (replyTo != null) 'replyTo': await _encryptReply(to, replyTo),
+      if (forwarded) 'forwarded': true,
+    });
+  }
+
+  static Future<void> editMessage(
+      String withUser, String id, String body) async {
+    final payload =
+        isGroupRef(withUser) ? body : await E2ee.encryptFor(withUser, body);
+    await post('/api/chat/message/edit',
+        {'with': withUser, 'id': id, 'body': payload});
+  }
+
+  static Future<void> deleteMessage(String withUser, String id) async {
+    await post('/api/chat/message/delete', {'with': withUser, 'id': id});
+  }
+
+  static Future<void> reactMessage(
+      String withUser, String id, String emoji) async {
+    await post('/api/chat/message/react',
+        {'with': withUser, 'id': id, 'emoji': emoji});
+  }
+
+  // --- Gruplar ---
+  static Future<Map<String, dynamic>> createGroup(
+      String name, List<String> members) async {
+    final data =
+        await post('/api/chat/group', {'name': name, 'members': members});
+    return Map<String, dynamic>.from(
+        (data as Map)['group'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> groupInfo(String ref) async {
+    final id = ref.startsWith('group:') ? ref.substring(6) : ref;
+    final data =
+        await get('/api/chat/group?id=${Uri.encodeQueryComponent(id)}');
+    return Map<String, dynamic>.from((data as Map)['group'] as Map);
+  }
+
+  static Future<void> groupMember(
+      String ref, String action, [String? username]) async {
+    await post('/api/chat/group/member', {
+      'group': ref,
+      'action': action,
+      if (username != null) 'username': username,
+    });
+  }
+
+  // --- Presence / profil ---
+  static Future<void> presence([String? typingWith]) async {
+    try {
+      await post('/api/chat/presence', {'typingWith': typingWith});
+    } catch (_) {}
+  }
+
+  static Future<Map<String, dynamic>> chatProfile([String? user]) async {
+    final data = await get(user == null
+        ? '/api/chat/profile'
+        : '/api/chat/profile?user=${Uri.encodeQueryComponent(user)}');
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  static Future<void> saveChatProfile(
+      {String? status, String? photo}) async {
+    await post('/api/chat/profile', {
+      if (status != null) 'status': status,
+      if (photo != null) 'photo': photo,
+    });
   }
 
   static Future<void> sendSignal(String to, Map<String, dynamic> signal) async {
@@ -267,9 +370,19 @@ class Api {
   }
 
   static Future<void> sendMedia(
-      String to, String kind, String mime, String base64Data) async {
-    await post('/api/chat/media',
-        {'to': to, 'kind': kind, 'mime': mime, 'data': base64Data});
+      String to, String kind, String mime, String base64Data,
+      {int durationSec = 0,
+      Map<String, dynamic>? replyTo,
+      bool forwarded = false}) async {
+    await post('/api/chat/media', {
+      'to': to,
+      'kind': kind,
+      'mime': mime,
+      'data': base64Data,
+      if (durationSec > 0) 'durationSec': durationSec,
+      if (replyTo != null) 'replyTo': await _encryptReply(to, replyTo),
+      if (forwarded) 'forwarded': true,
+    });
   }
 
   static Future<Map<String, dynamic>> media(String id) async {
