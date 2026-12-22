@@ -135,11 +135,85 @@ jobs:
           name: tchat-windows-setup
           path: Output/TChat-Setup.exe
 
+  ios:
+    name: iOS IPA
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: iOS klasörünü üret
+        run: |
+          flutter create --platforms=ios --project-name tchat --org app.turbolu /tmp/scaffold
+          cp -r /tmp/scaffold/ios ./ios
+      - name: Info.plist izinleri ve uygulama adı
+        run: |
+          python3 - <<'PY'
+          import pathlib, plistlib
+          p = pathlib.Path('ios/Runner/Info.plist')
+          d = plistlib.loads(p.read_bytes())
+          d['CFBundleDisplayName'] = 'TChat'
+          d['NSCameraUsageDescription'] = 'TChat, görüntülü arama ve fotoğraf göndermek için kamerayı kullanır.'
+          d['NSMicrophoneUsageDescription'] = 'TChat, sesli arama ve sesli mesaj için mikrofonu kullanır.'
+          d['NSPhotoLibraryUsageDescription'] = 'TChat, fotoğraf ve video göndermek için fotoğraf kitaplığına erişir.'
+          d['NSLocalNetworkUsageDescription'] = 'TChat, sesli ve görüntülü aramalar için yerel ağa erişir.'
+          p.write_bytes(plistlib.dumps(d))
+          print('Info.plist guncellendi')
+          PY
+      - name: Podfile platform ve izin tanımları
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('ios/Podfile')
+          s = p.read_text()
+          s = re.sub(r"# platform :ios, '.*?'", "platform :ios, '13.0'", s)
+          s = re.sub(r"platform :ios, '.*?'", "platform :ios, '13.0'", s)
+          macros = """      config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= [
+                  '$(inherited)',
+                  'PERMISSION_CAMERA=1',
+                  'PERMISSION_MICROPHONE=1',
+                  'PERMISSION_PHOTOS=1',
+                ]
+          """
+          if 'PERMISSION_CAMERA' not in s:
+              s = s.replace('flutter_additional_ios_build_settings(target)',
+                            'flutter_additional_ios_build_settings(target)\n' + macros)
+          p.write_text(s)
+          print(p.read_text())
+          PY
+      - run: flutter pub get
+      - name: TChat simgesini üret
+        run: |
+          base64 -d assets/icon.png.b64 > assets/icon.png
+          cat > /tmp/icons_ios.yaml <<'YAML'
+          flutter_launcher_icons:
+            ios: true
+            image_path: assets/icon.png
+            remove_alpha_ios: true
+          YAML
+          dart run flutter_launcher_icons -f /tmp/icons_ios.yaml
+      - name: iOS derle (imzasız)
+        run: flutter build ios --release --no-codesign
+      - name: IPA paketle
+        run: |
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r TChat.ipa Payload
+          ls -lh TChat.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tchat-ios
+          path: TChat.ipa
+
   release:
     name: Release yayınla
-    needs: [android, windows]
+    needs: [android, windows, ios]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -151,7 +225,39 @@ jobs:
           gh release create "v1.0.${{ github.run_number }}" \
             --repo "${{ github.repository }}" \
             --title "TChat v1.0.${{ github.run_number }}" \
-            --notes "TChat Android APK, Windows zip ve Windows Setup. Turbolu hesabıyla giriş; Google, Microsoft, Xbox ve GitHub girişi desteklenir." \
+            --notes "TChat Android APK, iOS IPA (SideStore/AltStore ile kurulur), Windows zip ve Windows Setup. Turbolu hesabıyla giriş; Google, Microsoft, Xbox ve GitHub girişi desteklenir." \
             dist/tchat-android-apk/*.apk \
             dist/tchat-windows/tchat-windows.zip \
-            dist/tchat-windows-setup/TChat-Setup.exe
+            dist/tchat-windows-setup/TChat-Setup.exe \
+            dist/tchat-ios/TChat.ipa
+
+      - name: apps.json kaynağını güncelle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64, datetime, json, pathlib, re
+          pub = pathlib.Path('pubspec.yaml').read_text()
+          m = re.search(r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)', pub, re.M)
+          version, build = m.group(1), m.group(2)
+          ipa = pathlib.Path('dist/tchat-ios/TChat.ipa')
+          data = json.loads(pathlib.Path('apps.json').read_text())
+          data['apps'][0]['versions'] = [{
+              'version': version,
+              'buildVersion': build,
+              'date': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'localizedDescription': 'TChat ' + version,
+              'downloadURL': 'https://github.com/${{ github.repository }}/releases/download/v1.0.${{ github.run_number }}/TChat.ipa',
+              'size': ipa.stat().st_size,
+              'minOSVersion': '13.0',
+          }]
+          pathlib.Path('apps.json').write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+          pathlib.Path('assets/icon.png').write_bytes(
+              base64.b64decode(pathlib.Path('assets/icon.png.b64').read_text()))
+          print('apps.json', version, build, ipa.stat().st_size)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add apps.json assets/icon.png
+          git commit -m "apps.json: TChat iOS v1.0.${{ github.run_number }} [skip ci]" || echo "degisiklik yok"
+          git push
