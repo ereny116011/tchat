@@ -14,7 +14,6 @@ kullanılır. Google, Microsoft, Xbox ve GitHub ile de giriş yapılabilir.
 - Çevrimiçi durumu, son görülme ve "yazıyor..." göstergesi
 - Profil fotoğrafı ve durum yazısı
 - Sohbet sabitleme, arşivleme ve sessize alma
-- Uygulama açıkken sistem bildirimi (kapalıyken push yok)
 - Sesli ve görüntülü arama (WebRTC, cihazlar arasında)
 - Aramalar sekmesi: arama geçmişi, cevapsız aramalar, tekrar arama
 - Sohbet içinde kelime arama, sohbet listesinde arama

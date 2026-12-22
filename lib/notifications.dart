@@ -1,51 +1,15 @@
-import 'dart:io';
-
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-
-/// Uygulama açıkken yeni mesajda sistem bildirimi gösterir.
-/// Uygulama kapalıyken push yoktur (Firebase kullanılmıyor).
-/// Windows'ta destek yoksa sessizce geçilir.
+/// Sistem bildirimi şimdilik kapalı.
+///
+/// flutter_local_notifications paketi 2.0.0 derlemesini iki platformda da
+/// bozdu: Android'de core library desugaring'in uygulama Gradle'ında
+/// açılmasını istiyor (CI platform klasörlerini her seferinde ürettiği için
+/// bu ayar yoktu), Windows tarafı da atlbase.h / C++/WinRT istiyor.
+/// Paket kaldırıldı; yeni mesaj uygulama açıkken ses ve sohbet listesiyle
+/// fark edilir, kapalıyken push zaten yoktu (Firebase kullanılmıyor).
+/// Geri eklemek için workflow'da desugaring yaması ve POST_NOTIFICATIONS
+/// izni gerekir.
 class Notifications {
-  static final FlutterLocalNotificationsPlugin _plugin =
-      FlutterLocalNotificationsPlugin();
-  static bool _ready = false;
-  static int _nextId = 1;
+  static Future<void> init() async {}
 
-  static Future<void> init() async {
-    if (_ready) return;
-    try {
-      if (!Platform.isAndroid && !Platform.isIOS) return;
-      const settings = InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-        iOS: DarwinInitializationSettings(),
-      );
-      await _plugin.initialize(settings);
-      if (Platform.isAndroid) {
-        await _plugin
-            .resolvePlatformSpecificImplementation<
-                AndroidFlutterLocalNotificationsPlugin>()
-            ?.requestNotificationsPermission();
-      }
-      _ready = true;
-    } catch (_) {
-      _ready = false;
-    }
-  }
-
-  static Future<void> show(String title, String body) async {
-    if (!_ready) return;
-    try {
-      const details = NotificationDetails(
-        android: AndroidNotificationDetails(
-          'tchat_messages',
-          'Mesajlar',
-          channelDescription: 'Yeni TChat mesajları',
-          importance: Importance.high,
-          priority: Priority.high,
-        ),
-        iOS: DarwinNotificationDetails(),
-      );
-      await _plugin.show(_nextId++, title, body, details);
-    } catch (_) {}
-  }
+  static Future<void> show(String title, String body) async {}
 }
