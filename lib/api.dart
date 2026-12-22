@@ -20,14 +20,20 @@ class Api {
   static String? token;
   static String? username;
 
+  /// Oturum cihazda saklanıyor mu ("Beni hatırla")? Token yenilenirken
+  /// (örn. kullanıcı adı değişince) aynı seçim korunur.
+  static bool rememberSession = false;
+
   static Future<void> loadToken() async {
     token = await _storage.read(key: 'tchatToken');
     username = await _storage.read(key: 'tchatUsername');
+    rememberSession = token != null;
   }
 
   static Future<void> saveToken(String t, String user, bool remember) async {
     token = t;
     username = user;
+    rememberSession = remember;
     if (remember) {
       await _storage.write(key: 'tchatToken', value: t);
       await _storage.write(key: 'tchatUsername', value: user);
@@ -41,6 +47,7 @@ class Api {
   static Future<void> clearToken() async {
     token = null;
     username = null;
+    rememberSession = false;
     await _storage.delete(key: 'tchatToken');
     await _storage.delete(key: 'tchatUsername');
   }
@@ -58,49 +65,73 @@ class Api {
       data = null;
     }
     if (r.statusCode < 200 || r.statusCode >= 300) {
-      final msg = (data is Map && data['error'] != null)
-          ? data['error'].toString()
-          : 'Bir hata oluştu (${r.statusCode}).';
+      final serverMsg = (data is Map && data['error'] != null)
+          ? data['error'].toString().trim()
+          : '';
+      final msg = serverMsg.isNotEmpty
+          ? serverMsg
+          : switch (r.statusCode) {
+              400 => 'İstek geçersiz. Bilgileri kontrol edip tekrar dene.',
+              401 => 'Oturumun sona ermiş. Tekrar giriş yap.',
+              403 => 'Bu işlem için yetkin yok.',
+              404 => 'Aradığın şey bulunamadı.',
+              409 => 'Bu işlem şu an yapılamıyor (çakışma var).',
+              413 => 'Dosya çok büyük.',
+              429 => 'Çok fazla istek gönderildi. Biraz bekleyip tekrar dene.',
+              >= 500 => 'Sunucuda bir sorun oluştu. Biraz sonra tekrar dene.',
+              _ => 'Bir hata oluştu (${r.statusCode}).',
+            };
       throw ApiException(msg, r.statusCode);
     }
     return data;
   }
 
-  /// Bağlantı el sıkışmada koparsa birkaç kez yeniden dener
-  /// (bazı ağlarda/güvenlik yazılımlarında ilk TLS bağlantısı düşebiliyor).
-  static Future<http.Response> _retry(
-      Future<http.Response> Function() run) async {
-    Object? lastError;
-    for (var attempt = 0; attempt < 4; attempt++) {
+  /// Bağlantı koparsa sınırlı sayıda yeniden dener.
+  ///
+  /// Yalnızca güvenli durumlarda tekrarlanır: TLS el sıkışması koparsa istek
+  /// sunucuya hiç ulaşmamıştır; GET istekleri de zararsızdır. Buna karşılık
+  /// bir POST yarıda koparsa sunucu isteği işlemiş olabilir; körü körüne
+  /// tekrarlamak mesajın iki kez gitmesine yol açar, o yüzden tekrarlanmaz.
+  static Future<http.Response> _retry(Future<http.Response> Function() run,
+      {required bool idempotent}) async {
+    final maxAttempts = idempotent ? 3 : 2;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         return await run();
-      } on HandshakeException catch (e) {
-        lastError = e;
-      } on SocketException catch (e) {
-        lastError = e;
-      } on http.ClientException catch (e) {
-        lastError = e;
+      } on TimeoutException {
+        throw ApiException(
+            'Sunucu cevap vermedi. Bağlantını kontrol edip tekrar dene.', 0);
+      } on HandshakeException {
+        // İstek gönderilmedi; tekrar denemek güvenli.
+        if (attempt == maxAttempts - 1) break;
+      } on SocketException {
+        if (!idempotent || attempt == maxAttempts - 1) break;
+      } on http.ClientException {
+        if (!idempotent || attempt == maxAttempts - 1) break;
       }
-      await Future<void>.delayed(Duration(milliseconds: 600 * (attempt + 1)));
+      await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
     }
     throw ApiException(
-        'Sunucuya bağlanılamadı. İnternet bağlantını ve güvenlik '
-        'yazılımını kontrol edip tekrar dene. ($lastError)',
+        'Sunucuya bağlanılamadı. İnternet bağlantını kontrol edip tekrar dene.',
         0);
   }
 
   static Future<dynamic> get(String path) async {
-    final r = await _retry(() => http
-        .get(Uri.parse('$base$path'), headers: _headers)
-        .timeout(const Duration(seconds: 20)));
+    final r = await _retry(
+        () => http
+            .get(Uri.parse('$base$path'), headers: _headers)
+            .timeout(const Duration(seconds: 20)),
+        idempotent: true);
     return _decode(r);
   }
 
   static Future<dynamic> post(String path, Map<String, dynamic> body) async {
-    final r = await _retry(() => http
-        .post(Uri.parse('$base$path'),
-            headers: _headers, body: jsonEncode(body))
-        .timeout(const Duration(seconds: 60)));
+    final r = await _retry(
+        () => http
+            .post(Uri.parse('$base$path'),
+                headers: _headers, body: jsonEncode(body))
+            .timeout(const Duration(seconds: 60)),
+        idempotent: false);
     return _decode(r);
   }
 
@@ -127,7 +158,6 @@ class Api {
     return map;
   }
 
-
   // --- Sosyal giriş (Google, Microsoft, Xbox, GitHub) ---
   /// Tarayıcıda sağlayıcı girişi açar; dönüş, uygulamanın 127.0.0.1
   /// üzerindeki geçici dinleyicisine tek kullanımlık kodla gelir.
@@ -152,20 +182,18 @@ class Api {
             : '<meta charset="utf-8"><h2>Giriş tamamlanamadı</h2><p>TChat uygulamasına dönüp tekrar dene.</p>');
       await request.response.close();
       if (!ok) {
-        throw ApiException(
-            params['message'] ?? 'Giriş iptal edildi.', 0);
+        throw ApiException(params['message'] ?? 'Giriş iptal edildi.', 0);
       }
       final exchangeRes = await http.post(
         Uri.parse('$oauthBase/api/auth/oauth/exchange'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(
-            {'code': params['code'], 'remember': remember}),
+        body: jsonEncode({'code': params['code'], 'remember': remember}),
       );
       final exchangeData = _decode(exchangeRes);
       var map = Map<String, dynamic>.from(exchangeData as Map);
       try {
-        final bridged = await post('/api/auth/bridge',
-            {'token': map['token'], 'remember': remember});
+        final bridged = await post(
+            '/api/auth/bridge', {'token': map['token'], 'remember': remember});
         map = Map<String, dynamic>.from(bridged as Map);
       } catch (_) {
         // Köprü başarısızsa Cloudflare oturumuyla devam edilir.
@@ -192,6 +220,43 @@ class Api {
       // Sunucuya ulaşılamasa da yerel oturum temizlenir.
     }
     await clearToken();
+  }
+
+  /// Kullanıcı adını değiştirir. Sunucu yeni oturum tokenı döner;
+  /// "Beni hatırla" seçimi korunarak saklanır.
+  static Future<String> changeUsername(String newUsername, String password,
+      {String? confirm}) async {
+    final data = await post('/api/account/username', {
+      'newUsername': newUsername,
+      'password': password,
+      if (confirm != null) 'confirm': confirm,
+    });
+    final map = Map<String, dynamic>.from(data as Map);
+    final name = map['username']?.toString() ?? newUsername;
+    final newToken = map['token']?.toString();
+    if (newToken != null && newToken.isNotEmpty) {
+      await saveToken(newToken, name, rememberSession);
+    } else {
+      username = name;
+      if (rememberSession) {
+        await _storage.write(key: 'tchatUsername', value: name);
+      }
+    }
+    return name;
+  }
+
+  /// Hesabı kalıcı olarak siler ve yerel oturumu temizler.
+  static Future<void> deleteAccount(String password, {String? confirm}) async {
+    await post('/api/account/delete', {
+      'password': password,
+      if (confirm != null) 'confirm': confirm,
+    });
+    await clearToken();
+  }
+
+  /// Web'de QR ile açılan oturumu onaylar (cihaz bağlama).
+  static Future<void> approveQr(String code) async {
+    await post('/api/chat/qr/approve', {'code': code});
   }
 
   // --- Arkadaşlar ---
@@ -225,9 +290,9 @@ class Api {
   static Future<void> _decryptMessages(
       String withUser, List<Map<String, dynamic>> list) async {
     if (isGroupRef(withUser)) return;
-    for (final m in list) {
-      if (m['type'] == 'text' && m['body'] is String &&
-          m['deleted'] != true) {
+    // Mesajları tek tek beklemek yerine hepsini aynı anda çöz.
+    await Future.wait(list.map((m) async {
+      if (m['type'] == 'text' && m['body'] is String && m['deleted'] != true) {
         m['body'] = await E2ee.decryptFrom(withUser, m['body'].toString());
       }
       final reply = m['replyTo'];
@@ -236,7 +301,7 @@ class Api {
         r['text'] = await E2ee.decryptFrom(withUser, r['text'].toString());
         m['replyTo'] = r;
       }
-    }
+    }));
   }
 
   static Future<Map<String, dynamic>> messagesWithReceipts(String withUser,
@@ -268,9 +333,8 @@ class Api {
       {int after = 0}) async {
     final data = await get(
         '/api/chat/messages?with=${Uri.encodeQueryComponent(withUser)}&after=$after');
-    final list = (data as List)
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
+    final list =
+        (data as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
     await _decryptMessages(withUser, list);
     return list;
   }
@@ -322,8 +386,7 @@ class Api {
       String name, List<String> members) async {
     final data =
         await post('/api/chat/group', {'name': name, 'members': members});
-    return Map<String, dynamic>.from(
-        (data as Map)['group'] as Map);
+    return Map<String, dynamic>.from((data as Map)['group'] as Map);
   }
 
   static Future<Map<String, dynamic>> groupInfo(String ref) async {
@@ -333,8 +396,8 @@ class Api {
     return Map<String, dynamic>.from((data as Map)['group'] as Map);
   }
 
-  static Future<void> groupMember(
-      String ref, String action, [String? username]) async {
+  static Future<void> groupMember(String ref, String action,
+      [String? username]) async {
     await post('/api/chat/group/member', {
       'group': ref,
       'action': action,
@@ -356,12 +419,28 @@ class Api {
     return Map<String, dynamic>.from(data as Map);
   }
 
-  static Future<void> saveChatProfile(
-      {String? status, String? photo}) async {
+  static Future<void> saveChatProfile({String? status, String? photo}) async {
     await post('/api/chat/profile', {
       if (status != null) 'status': status,
       if (photo != null) 'photo': photo,
     });
+  }
+
+  /// Yalnızca arama sinyallerini çeker; metin mesajlarını çözmez.
+  /// Arama yoklaması saniyede bir çalıştığı için bu ayrım önemli.
+  static Future<List<Map<String, dynamic>>> signals(String withUser,
+      {int after = 0}) async {
+    final data = await get(
+        '/api/chat/messages?with=${Uri.encodeQueryComponent(withUser)}&after=$after');
+    final list = data is List
+        ? data
+        : (data is Map && data['messages'] is List
+            ? data['messages'] as List
+            : const []);
+    return list
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .where((m) => m['type'] == 'signal')
+        .toList();
   }
 
   static Future<void> sendSignal(String to, Map<String, dynamic> signal) async {
@@ -386,7 +465,8 @@ class Api {
   }
 
   static Future<Map<String, dynamic>> media(String id) async {
-    final data = await get('/api/chat/media?id=${Uri.encodeQueryComponent(id)}');
+    final data =
+        await get('/api/chat/media?id=${Uri.encodeQueryComponent(id)}');
     return Map<String, dynamic>.from(data as Map);
   }
 

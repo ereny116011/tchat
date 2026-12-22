@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -31,7 +32,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final List<Map<String, dynamic>> _messages = [];
   final Set<String> _ids = {};
   final Map<String, Future<Map<String, dynamic>>> _mediaCache = {};
@@ -58,6 +59,12 @@ class _ChatScreenState extends State<ChatScreen> {
   int _recordSeconds = 0;
   Timer? _recordTimer;
   DateTime _lastTypingSent = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _loading = false;
+  bool _foreground = true;
+  bool _inputEmpty = true;
+  bool _firstLoadDone = false;
+  String? _loadError;
+  int _tmpCounter = 0;
 
   bool get _isGroup => Api.isGroupRef(widget.peer);
   String get _title =>
@@ -66,14 +73,36 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     ChatScreen.openPeer = widget.peer;
-    _input.addListener(() => setState(() {}));
+    // Her tuşta tüm ekranı (mesaj listesi dahil) yeniden çizme;
+    // yalnızca gönder/mikrofon düğmesi değiştiğinde çiz.
+    _input.addListener(() {
+      final empty = _input.text.trim().isEmpty;
+      if (empty != _inputEmpty && mounted) {
+        setState(() => _inputEmpty = empty);
+      }
+    });
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 2), (_) => _load());
+    _timer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_foreground) _load();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground && !_foreground) {
+      _foreground = true;
+      _load();
+    } else {
+      _foreground = foreground;
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (ChatScreen.openPeer == widget.peer) ChatScreen.openPeer = null;
     _timer?.cancel();
     _recordTimer?.cancel();
@@ -86,6 +115,8 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _load() async {
+    if (_loading) return; // Önceki yoklama bitmeden yenisini başlatma.
+    _loading = true;
     try {
       final result =
           await Api.messagesWithReceipts(widget.peer, after: _syncAfter);
@@ -98,18 +129,26 @@ class _ChatScreenState extends State<ChatScreen> {
         _peerReadAt = read;
         changed = true;
       }
-      if (result['presence'] != null) {
-        _presence = result['presence'] as Map<String, dynamic>;
+      // Varlık/profil/grup her yoklamada aynıysa ekranı yeniden çizme.
+      bool sameMap(Map<String, dynamic>? a, Map<String, dynamic>? b) =>
+          a.toString() == b.toString();
+      final presence = result['presence'] as Map<String, dynamic>?;
+      if (presence != null && !sameMap(presence, _presence)) {
+        _presence = presence;
         changed = true;
       }
-      if (result['profile'] != null) {
-        _profile = result['profile'] as Map<String, dynamic>;
+      final profile = result['profile'] as Map<String, dynamic>?;
+      if (profile != null && !sameMap(profile, _profile)) {
+        _profile = profile;
+        changed = true;
       }
-      if (result['group'] != null) {
-        _group = result['group'] as Map<String, dynamic>;
+      final group = result['group'] as Map<String, dynamic>?;
+      if (group != null && !sameMap(group, _group)) {
+        _group = group;
         changed = true;
       }
       var added = false;
+      var addedIncoming = false;
       for (final m in fresh) {
         if (m['type'] == 'signal') continue;
         for (final key in [
@@ -131,6 +170,8 @@ class _ChatScreenState extends State<ChatScreen> {
         }
         if (_ids.add(id)) {
           if (m['from'] == Api.username) {
+            // Geçici (iyimser) baloncuğu gerçeğiyle değiştir; aynı metinden
+            // birden çok varsa en eskisi eşleşir.
             final tmpIndex = _messages.indexWhere((t) =>
                 t['id'].toString().startsWith('tmp-') &&
                 t['body'] == m['body'] &&
@@ -139,29 +180,42 @@ class _ChatScreenState extends State<ChatScreen> {
               _ids.remove(_messages[tmpIndex]['id'].toString());
               _messages.removeAt(tmpIndex);
             }
+          } else {
+            addedIncoming = true;
           }
           _messages.add(m);
           added = true;
         }
       }
-      if (added &&
-          !_firstLoad &&
-          fresh.any((m) =>
-              m['from'] != Api.username && m['type'] != 'signal')) {
+      if (addedIncoming && !_firstLoad && _foreground) {
         Sounds.play(AppSettings.instance.notificationSound);
       }
+      final wasFirst = _firstLoad;
       _firstLoad = false;
-      if ((added || changed) && mounted) {
-        _messages.sort((a, b) => ((a['createdAt'] as num?) ?? 0)
-            .compareTo((b['createdAt'] as num?) ?? 0));
-        setState(() {});
+      _firstLoadDone = true;
+      _loadError = null;
+      if ((added || changed || wasFirst) && mounted) {
         if (added) {
-          _scrollToBottom();
+          _messages.sort((a, b) => ((a['createdAt'] as num?) ?? 0)
+              .compareTo((b['createdAt'] as num?) ?? 0));
+        }
+        // Kullanıcı eski mesajları okuyorsa listeyi aşağı fırlatma.
+        final nearBottom = !_scroll.hasClients ||
+            _scroll.position.maxScrollExtent - _scroll.position.pixels < 240;
+        setState(() {});
+        if (added && (wasFirst || nearBottom)) _scrollToBottom();
+        if (addedIncoming) {
           Api.markRead(widget.peer).then((_) {}, onError: (_) {});
         }
       }
-    } catch (_) {
-      // Ağ hatasında sessizce bir sonraki yoklama beklenir.
+    } catch (e) {
+      // İlk yükleme başarısızsa "mesaj yok" yerine hatayı göster;
+      // sonraki yoklamalarda sessizce tekrar denenir.
+      if (!_firstLoadDone && mounted) {
+        setState(() => _loadError = e.toString());
+      }
+    } finally {
+      _loading = false;
     }
   }
 
@@ -188,34 +242,34 @@ class _ChatScreenState extends State<ChatScreen> {
     return {'id': r['id'], 'from': r['from'], 'text': text};
   }
 
+  void _snack(String text) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    }
+  }
+
   Future<void> _sendText() async {
     final text = _input.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty) return;
     _input.clear();
     Api.presence();
     if (_editing != null) {
       final editing = _editing!;
-      setState(() {
-        _editing = null;
-        _sending = true;
-      });
+      setState(() => _editing = null);
       try {
         await Api.editMessage(widget.peer, editing['id'].toString(), text);
         await _load();
       } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(e.toString())));
-        }
-      } finally {
-        if (mounted) setState(() => _sending = false);
+        // Düzenleme gitmediyse metni geri koy, kaybolmasın.
+        if (mounted && _input.text.isEmpty) _input.text = text;
+        _snack(e.toString());
       }
       return;
     }
     final reply = _replyPayload();
-    final tmpId = 'tmp-${DateTime.now().millisecondsSinceEpoch}';
+    final tmpId =
+        'tmp-${DateTime.now().millisecondsSinceEpoch}-${_tmpCounter++}';
     setState(() {
-      _sending = true;
       _replyTo = null;
       _ids.add(tmpId);
       _messages.add({
@@ -238,11 +292,10 @@ class _ChatScreenState extends State<ChatScreen> {
           _ids.remove(tmpId);
           _messages.removeWhere((m) => m['id'] == tmpId);
         });
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString())));
+        // Gönderilemeyen metni kutuya geri koy.
+        if (_input.text.isEmpty) _input.text = text;
+        _snack('Mesaj gönderilemedi: $e');
       }
-    } finally {
-      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -263,8 +316,8 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       if (!await _recorder.hasPermission()) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Mikrofon izni gerekli.')));
+          ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Mikrofon izni gerekli.')));
         }
         return;
       }
@@ -281,7 +334,12 @@ class _ChatScreenState extends State<ChatScreen> {
         _recordSeconds = 0;
       });
       _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() => _recordSeconds++);
+        if (!mounted) return;
+        setState(() => _recordSeconds++);
+        if (_recordSeconds >= 300) {
+          // 5 dakikada kendiliğinden gönder (dosya şişmesin).
+          _stopRecording(send: true);
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -292,6 +350,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _stopRecording({required bool send}) async {
+    if (!_recording) return;
     _recordTimer?.cancel();
     final seconds = _recordSeconds;
     setState(() => _recording = false);
@@ -299,9 +358,20 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       path = await _recorder.stop();
     } catch (_) {}
-    if (!send || path == null || seconds < 1) return;
-    final bytes = await File(path).readAsBytes();
-    await _sendMediaBytes(bytes, 'audio', path, durationSec: seconds);
+    if (path == null) return;
+    try {
+      if (!send) return;
+      if (seconds < 1) {
+        _snack('Kayıt çok kısa. Sesli mesaj için mikrofona basılı tut.');
+        return;
+      }
+      final bytes = await File(path).readAsBytes();
+      await _sendMediaBytes(bytes, 'audio', path, durationSec: seconds);
+    } finally {
+      try {
+        await File(path).delete();
+      } catch (_) {}
+    }
   }
 
   String _mimeFor(String path, String kind) {
@@ -317,8 +387,7 @@ class _ChatScreenState extends State<ChatScreen> {
     return kind == 'image' ? 'image/jpeg' : 'video/mp4';
   }
 
-  Future<void> _sendMediaBytes(
-      List<int> bytes, String kind, String path,
+  Future<void> _sendMediaBytes(List<int> bytes, String kind, String path,
       {int durationSec = 0}) async {
     // Sunucu sınırı ~6MB base64; ham dosya ~4.5MB üstü reddedilir.
     if (bytes.length > 4500000) {
@@ -332,43 +401,78 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       final reply = _replyPayload();
       setState(() => _replyTo = null);
-      await Api.sendMedia(
-          widget.peer, kind, _mimeFor(path, kind), base64Encode(bytes),
+      // Büyük dosyada base64 çevirisi arayüzü kilitlemesin.
+      final encoded = await compute(base64Encode, bytes);
+      await Api.sendMedia(widget.peer, kind, _mimeFor(path, kind), encoded,
           durationSec: durationSec, replyTo: reply);
       await _load();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString())));
-      }
+      _snack('Gönderilemedi: $e');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
   }
 
   Future<void> _pickImage() async {
-    final picked =
-        await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (picked == null) return;
-    await _sendMediaBytes(await picked.readAsBytes(), 'image', picked.path);
+    try {
+      // Büyük fotoğraflar gönderilebilecek boyuta küçültülür; yoksa
+      // çoğu telefon fotoğrafı 4,5 MB sınırına takılıyordu.
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1920,
+        maxHeight: 1920,
+        imageQuality: 85,
+      );
+      if (picked == null) return;
+      await _sendMediaBytes(await picked.readAsBytes(), 'image', picked.path);
+    } catch (e) {
+      _snack('Fotoğraf seçilemedi: $e');
+    }
   }
 
   Future<void> _pickVideo() async {
-    final picked =
-        await ImagePicker().pickVideo(source: ImageSource.gallery);
-    if (picked == null) return;
-    await _sendMediaBytes(await picked.readAsBytes(), 'video', picked.path);
+    try {
+      final picked = await ImagePicker().pickVideo(source: ImageSource.gallery);
+      if (picked == null) return;
+      final length = await picked.length();
+      if (length > 4500000) {
+        _snack('Video çok büyük (en fazla yaklaşık 4,5 MB). '
+            'Daha kısa bir video seç.');
+        return;
+      }
+      await _sendMediaBytes(await picked.readAsBytes(), 'video', picked.path);
+    } catch (e) {
+      _snack('Video seçilemedi: $e');
+    }
   }
 
   Future<void> _pickFile() async {
-    final file = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'mov', 'webm'],
-    );
-    if (file == null) return;
-    final ext = (file.extension ?? '').toLowerCase();
-    final kind = ['mp4', 'mov', 'webm'].contains(ext) ? 'video' : 'image';
-    await _sendMediaBytes(await file.readAsBytes(), kind, file.name);
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: [
+          'jpg',
+          'jpeg',
+          'png',
+          'webp',
+          'gif',
+          'mp4',
+          'mov',
+          'webm'
+        ],
+      );
+      if (file == null) return;
+      final fileLength = file.lengthSync() ?? await file.length() ?? 0;
+      if (fileLength > 4500000) {
+        _snack('Dosya çok büyük (en fazla yaklaşık 4,5 MB).');
+        return;
+      }
+      final ext = (file.extension ?? '').toLowerCase();
+      final kind = ['mp4', 'mov', 'webm'].contains(ext) ? 'video' : 'image';
+      await _sendMediaBytes(await file.readAsBytes(), kind, file.name);
+    } catch (e) {
+      _snack('Dosya seçilemedi: $e');
+    }
   }
 
   Future<void> _startCall({bool video = false}) async {
@@ -420,8 +524,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void _stepMatch(int delta) {
     if (_matchIndexes.isEmpty) return;
     setState(() {
-      _currentMatch =
-          (_currentMatch + delta) % _matchIndexes.length;
+      _currentMatch = (_currentMatch + delta) % _matchIndexes.length;
       if (_currentMatch < 0) _currentMatch += _matchIndexes.length;
     });
     _jumpToCurrentMatch();
@@ -461,17 +564,21 @@ class _ChatScreenState extends State<ChatScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                                fontSize: 17.5,
-                                fontWeight: FontWeight.w700)),
-                        Text(_subtitle(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 11.5,
-                                color: _subtitle().contains('yazıyor') ||
-                                        _subtitle() == 'çevrimiçi'
-                                    ? AppSettings.instance.seedColor
-                                    : Colors.grey)),
+                                fontSize: 17.5, fontWeight: FontWeight.w600)),
+                        Builder(builder: (context) {
+                          final subtitle = _subtitle();
+                          return Text(subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: subtitle.contains('yazıyor') ||
+                                          subtitle == 'çevrimiçi'
+                                      ? AppSettings.instance.seedColor
+                                      : Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant));
+                        }),
                       ],
                     ),
                   ),
@@ -506,60 +613,41 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ]
             : [
-          IconButton(
-            icon: const Icon(Icons.search),
-            tooltip: 'Sohbette ara',
-            onPressed: () => setState(() => _searching = true),
-          ),
-          if (_isGroup)
-            IconButton(
-              icon: const Icon(Icons.group_outlined),
-              tooltip: 'Grup bilgisi',
-              onPressed: _showGroupInfo,
-            ),
-          if (!_isGroup)
-            IconButton(
-            icon: const Icon(Icons.lock),
-            tooltip: 'Güvenlik kodu',
-            onPressed: () async {
-              final code = await E2ee.safetyCode(widget.peer);
-              if (!mounted) return;
-              showDialog<void>(
-                context: context,
-                builder: (_) => AlertDialog(
-                  title: const Text('Güvenlik kodu'),
-                  content: Text(code == null
-                      ? 'Karşı tarafın şifreleme anahtarı henüz yok.'
-                      : '$code\n\nİki cihazda da aynı kod görünüyorsa '
-                          'mesajlar uçtan uca şifrelidir.'),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Tamam'),
-                    ),
-                  ],
+                IconButton(
+                  icon: const Icon(Icons.search),
+                  tooltip: 'Sohbette ara',
+                  onPressed: () => setState(() => _searching = true),
                 ),
-              );
-            },
-          ),
-          if (!_isGroup) ...[
-            IconButton(
-              icon: const Icon(Icons.call),
-              tooltip: 'Sesli ara',
-              onPressed: () => _startCall(),
-            ),
-            IconButton(
-              icon: const Icon(Icons.videocam),
-              tooltip: 'Görüntülü ara',
-              onPressed: () => _startCall(video: true),
-            ),
-          ],
-        ],
+                if (_isGroup)
+                  IconButton(
+                    icon: const Icon(Icons.group_outlined),
+                    tooltip: 'Grup bilgisi',
+                    onPressed: _showGroupInfo,
+                  ),
+                if (!_isGroup)
+                  IconButton(
+                    icon: const Icon(Icons.lock),
+                    tooltip: 'Güvenlik kodu',
+                    onPressed: _showSafetyCode,
+                  ),
+                if (!_isGroup) ...[
+                  IconButton(
+                    icon: const Icon(Icons.call),
+                    tooltip: 'Sesli ara',
+                    onPressed: () => _startCall(),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.videocam),
+                    tooltip: 'Görüntülü ara',
+                    onPressed: () => _startCall(video: true),
+                  ),
+                ],
+              ],
       ),
       body: Container(
         color: Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF0B141A)
-            : const Color(0xFFECE5DD),
+            ? const Color(0xFF111B21)
+            : const Color(0xFFF0F0F0),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 860),
@@ -567,172 +655,218 @@ class _ChatScreenState extends State<ChatScreen> {
               children: [
                 Expanded(
                   child: _messages.isEmpty
-                      ? const Center(
-                          child: Text('Henüz mesaj yok. İlk mesajı sen yaz.'))
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: !_firstLoadDone && _loadError == null
+                                ? const CircularProgressIndicator()
+                                : _loadError != null
+                                    ? Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                              'Mesajlar yüklenemedi.\n$_loadError',
+                                              textAlign: TextAlign.center),
+                                          const SizedBox(height: 12),
+                                          OutlinedButton(
+                                            onPressed: _load,
+                                            child: const Text('Tekrar dene'),
+                                          ),
+                                        ],
+                                      )
+                                    : const Text(
+                                        'Henüz mesaj yok. İlk mesajı sen yaz.',
+                                        textAlign: TextAlign.center),
+                          ),
+                        )
                       : ListView.builder(
                           controller: _scroll,
-                          cacheExtent: 5000,
+                          cacheExtent: 1200,
                           padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
                           itemCount: _messages.length,
-                          itemBuilder: (context, i) =>
-                              _messageWithDate(i),
+                          itemBuilder: (context, i) => _messageWithDate(i),
                         ),
                 ),
-          if (_replyTo != null || _editing != null)
-            Container(
-              margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF1F2C34)
-                    : Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border(
-                    left: BorderSide(
-                        color: AppSettings.instance.seedColor, width: 4)),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
+                if (_replyTo != null || _editing != null)
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF1F2C34)
+                          : Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border(
+                          left: BorderSide(
+                              color: AppSettings.instance.seedColor, width: 4)),
+                    ),
+                    child: Row(
                       children: [
-                        Text(
-                            _editing != null
-                                ? 'Mesajı düzenle'
-                                : '${_replyTo!['from']} kişisine cevap',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                color: AppSettings.instance.seedColor,
-                                fontSize: 13)),
-                        Text(
-                            (_editing ?? _replyTo)!['body']?.toString() ??
-                                'Medya',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13)),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                  _editing != null
+                                      ? 'Mesajı düzenle'
+                                      : '${_replyTo!['from']} kişisine cevap',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      color: AppSettings.instance.seedColor,
+                                      fontSize: 13)),
+                              Text(
+                                  (_editing ?? _replyTo)!['body']?.toString() ??
+                                      'Medya',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13)),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 20),
+                          onPressed: () => setState(() {
+                            _replyTo = null;
+                            if (_editing != null) {
+                              _editing = null;
+                              _input.clear();
+                            }
+                          }),
+                        ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 20),
-                    onPressed: () => setState(() {
-                      _replyTo = null;
-                      if (_editing != null) {
-                        _editing = null;
-                        _input.clear();
-                      }
-                    }),
+                SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                    child: _recording
+                        ? Row(
+                            children: [
+                              const Icon(Icons.fiber_manual_record,
+                                  color: Colors.red),
+                              const SizedBox(width: 8),
+                              Text(
+                                  'Kaydediliyor ${_recordSeconds ~/ 60}:${(_recordSeconds % 60).toString().padLeft(2, '0')}'),
+                              const Spacer(),
+                              TextButton(
+                                onPressed: () => _stopRecording(send: false),
+                                child: const Text('Vazgeç'),
+                              ),
+                              FilledButton.icon(
+                                onPressed: () => _stopRecording(send: true),
+                                icon: const Icon(Icons.send),
+                                label: const Text('Gönder'),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              PopupMenuButton<String>(
+                                icon: const Icon(Icons.attach_file),
+                                tooltip: 'Fotoğraf / video gönder',
+                                onSelected: (v) {
+                                  if (v == 'image') _pickImage();
+                                  if (v == 'video') _pickVideo();
+                                  if (v == 'file') _pickFile();
+                                },
+                                itemBuilder: (_) => const [
+                                  PopupMenuItem(
+                                      value: 'image', child: Text('Fotoğraf')),
+                                  PopupMenuItem(
+                                      value: 'video', child: Text('Video')),
+                                  PopupMenuItem(
+                                      value: 'file',
+                                      child: Text('Dosyadan seç')),
+                                ],
+                              ),
+                              Expanded(
+                                child: TextField(
+                                  controller: _input,
+                                  decoration: InputDecoration(
+                                    hintText: 'Mesaj yaz...',
+                                    filled: true,
+                                    fillColor: Theme.of(context).brightness ==
+                                            Brightness.dark
+                                        ? const Color(0xFF1F2C34)
+                                        : Colors.white,
+                                    border: const OutlineInputBorder(
+                                      borderRadius:
+                                          BorderRadius.all(Radius.circular(22)),
+                                      borderSide: BorderSide.none,
+                                    ),
+                                    enabledBorder: const OutlineInputBorder(
+                                      borderRadius:
+                                          BorderRadius.all(Radius.circular(22)),
+                                      borderSide: BorderSide.none,
+                                    ),
+                                    focusedBorder: const OutlineInputBorder(
+                                      borderRadius:
+                                          BorderRadius.all(Radius.circular(22)),
+                                      borderSide: BorderSide.none,
+                                    ),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                        horizontal: 18, vertical: 13),
+                                  ),
+                                  minLines: 1,
+                                  maxLines: 4,
+                                  onChanged: _onInputChanged,
+                                  onSubmitted: (_) => _sendText(),
+                                ),
+                              ),
+                              if (_sending) ...[
+                                const SizedBox(width: 6),
+                                const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              ],
+                              const SizedBox(width: 6),
+                              if (_inputEmpty && _editing == null)
+                                GestureDetector(
+                                  onLongPressStart: (_) => _startRecording(),
+                                  onLongPressEnd: (_) =>
+                                      _stopRecording(send: true),
+                                  onLongPressCancel: () =>
+                                      _stopRecording(send: false),
+                                  child: FilledButton(
+                                    onPressed: () => ScaffoldMessenger.of(
+                                            context)
+                                        .showSnackBar(const SnackBar(
+                                            content: Text(
+                                                'Sesli mesaj için mikrofona basılı tut.'))),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor:
+                                          AppSettings.instance.seedColor,
+                                      shape: const CircleBorder(),
+                                      padding: const EdgeInsets.all(15),
+                                    ),
+                                    child: const Icon(Icons.mic,
+                                        color: Colors.white),
+                                  ),
+                                )
+                              else
+                                FilledButton(
+                                  onPressed: _sendText,
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor:
+                                        AppSettings.instance.seedColor,
+                                    shape: const CircleBorder(),
+                                    padding: const EdgeInsets.all(15),
+                                  ),
+                                  child: Icon(
+                                      _editing != null
+                                          ? Icons.check
+                                          : Icons.send,
+                                      color: Colors.white),
+                                ),
+                            ],
+                          ),
                   ),
-                ],
-              ),
-            ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-              child: _recording
-                  ? Row(
-                      children: [
-                        const Icon(Icons.fiber_manual_record,
-                            color: Colors.red),
-                        const SizedBox(width: 8),
-                        Text(
-                            'Kaydediliyor ${_recordSeconds ~/ 60}:${(_recordSeconds % 60).toString().padLeft(2, '0')}'),
-                        const Spacer(),
-                        TextButton(
-                          onPressed: () => _stopRecording(send: false),
-                          child: const Text('Vazgeç'),
-                        ),
-                        FilledButton.icon(
-                          onPressed: () => _stopRecording(send: true),
-                          icon: const Icon(Icons.send),
-                          label: const Text('Gönder'),
-                        ),
-                      ],
-                    )
-                  : Row(
-                children: [
-                  PopupMenuButton<String>(
-                    icon: const Icon(Icons.attach_file),
-                    tooltip: 'Fotoğraf / video gönder',
-                    onSelected: (v) {
-                      if (v == 'image') _pickImage();
-                      if (v == 'video') _pickVideo();
-                      if (v == 'file') _pickFile();
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'image', child: Text('Fotoğraf')),
-                      PopupMenuItem(value: 'video', child: Text('Video')),
-                      PopupMenuItem(value: 'file', child: Text('Dosyadan seç')),
-                    ],
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _input,
-                      decoration: InputDecoration(
-                        hintText: 'Mesaj yaz...',
-                        filled: true,
-                        fillColor:
-                            Theme.of(context).brightness == Brightness.dark
-                                ? const Color(0xFF1F2C34)
-                                : Colors.white,
-                        border: const OutlineInputBorder(
-                          borderRadius: BorderRadius.all(Radius.circular(26)),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: const OutlineInputBorder(
-                          borderRadius: BorderRadius.all(Radius.circular(26)),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: const OutlineInputBorder(
-                          borderRadius: BorderRadius.all(Radius.circular(26)),
-                          borderSide: BorderSide.none,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 18, vertical: 13),
-                      ),
-                      minLines: 1,
-                      maxLines: 4,
-                      onChanged: _onInputChanged,
-                      onSubmitted: (_) => _sendText(),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (_input.text.trim().isEmpty && _editing == null)
-                    GestureDetector(
-                      onLongPressStart: (_) => _startRecording(),
-                      onLongPressEnd: (_) => _stopRecording(send: true),
-                      child: FilledButton(
-                        onPressed: () =>
-                            ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                    content: Text(
-                                        'Sesli mesaj için mikrofona basılı tut.'))),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppSettings.instance.seedColor,
-                          shape: const CircleBorder(),
-                          padding: const EdgeInsets.all(15),
-                        ),
-                        child: const Icon(Icons.mic, color: Colors.white),
-                      ),
-                    )
-                  else
-                    FilledButton(
-                      onPressed: _sending ? null : _sendText,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppSettings.instance.seedColor,
-                        shape: const CircleBorder(),
-                        padding: const EdgeInsets.all(15),
-                      ),
-                      child: Icon(
-                          _editing != null ? Icons.check : Icons.send,
-                          color: Colors.white),
-                    ),
-                ],
-              ),
-            ),
-          ),
+                ),
               ],
             ),
           ),
@@ -774,9 +908,8 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!showDate) {
       final prev = DateTime.fromMillisecondsSinceEpoch(
           (_messages[index - 1]['createdAt'] as num?)?.toInt() ?? 0);
-      showDate = at.year != prev.year ||
-          at.month != prev.month ||
-          at.day != prev.day;
+      showDate =
+          at.year != prev.year || at.month != prev.month || at.day != prev.day;
     }
     if (!showDate) return _bubble(m, index);
     final now = DateTime.now();
@@ -795,14 +928,7 @@ class _ChatScreenState extends State<ChatScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF1F2C34) : Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.06),
-                blurRadius: 3,
-                offset: const Offset(0, 1),
-              ),
-            ],
+            borderRadius: BorderRadius.circular(8),
           ),
           child: Text(label,
               style:
@@ -810,6 +936,33 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
         _bubble(m, index),
       ],
+    );
+  }
+
+  Future<void> _showSafetyCode() async {
+    String? code;
+    try {
+      code = await E2ee.safetyCode(widget.peer);
+    } catch (e) {
+      _snack(e.toString());
+      return;
+    }
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Güvenlik kodu'),
+        content: Text(code == null
+            ? 'Karşı tarafın şifreleme anahtarı henüz yok.'
+            : '$code\n\nİki cihazda da aynı kod görünüyorsa '
+                'mesajlar uçtan uca şifrelidir.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Tamam'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -845,7 +998,8 @@ class _ChatScreenState extends State<ChatScreen> {
       final group = await Api.groupInfo(widget.peer);
       if (!mounted) return;
       setState(() => _group = group);
-      final members = (group['members'] as List).map((e) => e.toString()).toList();
+      final members =
+          (group['members'] as List).map((e) => e.toString()).toList();
       final owner = group['owner'].toString();
       await showModalBottomSheet<void>(
         context: context,
@@ -858,7 +1012,7 @@ class _ChatScreenState extends State<ChatScreen> {
               children: [
                 Text(group['name'].toString(),
                     style: const TextStyle(
-                        fontSize: 19, fontWeight: FontWeight.w800)),
+                        fontSize: 19, fontWeight: FontWeight.w600)),
                 Text('${members.length} üye · Sahip: $owner',
                     style: const TextStyle(color: Colors.grey)),
                 const SizedBox(height: 12),
@@ -873,21 +1027,25 @@ class _ChatScreenState extends State<ChatScreen> {
                           title: Text(member == Api.username
                               ? '$member (sen)'
                               : member),
-                          subtitle:
-                              member == owner ? const Text('Grup sahibi') : null,
-                          trailing: owner == Api.username &&
-                                  member != owner
+                          subtitle: member == owner
+                              ? const Text('Grup sahibi')
+                              : null,
+                          trailing: owner == Api.username && member != owner
                               ? IconButton(
                                   icon: const Icon(Icons.person_remove,
                                       color: Colors.red),
                                   tooltip: 'Gruptan çıkar',
                                   onPressed: () async {
-                                    await Api.groupMember(
-                                        widget.peer, 'remove', member);
-                                    if (sheetContext.mounted) {
-                                      Navigator.pop(sheetContext);
+                                    try {
+                                      await Api.groupMember(
+                                          widget.peer, 'remove', member);
+                                      if (sheetContext.mounted) {
+                                        Navigator.pop(sheetContext);
+                                      }
+                                      _load();
+                                    } catch (e) {
+                                      _snack(e.toString());
                                     }
-                                    _load();
                                   },
                                 )
                               : null,
@@ -911,9 +1069,32 @@ class _ChatScreenState extends State<ChatScreen> {
                   title: const Text('Gruptan ayrıl',
                       style: TextStyle(color: Colors.red)),
                   onTap: () async {
-                    await Api.groupMember(widget.peer, 'leave');
-                    if (sheetContext.mounted) Navigator.pop(sheetContext);
-                    if (mounted) Navigator.of(context).pop();
+                    final ok = await showDialog<bool>(
+                      context: sheetContext,
+                      builder: (_) => AlertDialog(
+                        title: const Text('Gruptan ayrıl'),
+                        content: const Text(
+                            'Bu gruptan ayrılmak istediğine emin misin?'),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(context, false),
+                              child: const Text('Vazgeç')),
+                          FilledButton(
+                              onPressed: () => Navigator.pop(context, true),
+                              child: const Text('Ayrıl')),
+                        ],
+                      ),
+                    );
+                    if (ok != true) return;
+                    try {
+                      await Api.groupMember(widget.peer, 'leave');
+                      if (sheetContext.mounted) {
+                        Navigator.pop(sheetContext);
+                      }
+                      if (mounted) Navigator.of(context).pop();
+                    } catch (e) {
+                      _snack(e.toString());
+                    }
                   },
                 ),
               ],
@@ -930,15 +1111,21 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _addGroupMember(List<String> members) async {
-    final friends = await Api.friends();
+    Map<String, dynamic> friends;
+    try {
+      friends = await Api.friends();
+    } catch (e) {
+      _snack(e.toString());
+      return;
+    }
     if (!mounted) return;
     final list = (friends['friends'] as List? ?? [])
         .map((e) => Map<String, dynamic>.from(e as Map))
         .where((f) => !members.contains(f['username'].toString()))
         .toList();
     if (list.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Eklenebilecek arkadaşın yok.')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Eklenebilecek arkadaşın yok.')));
       return;
     }
     final picked = await showModalBottomSheet<String>(
@@ -950,7 +1137,7 @@ class _ChatScreenState extends State<ChatScreen> {
             const Padding(
               padding: EdgeInsets.all(16),
               child: Text('Üye ekle',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
             ),
             for (final f in list)
               ListTile(
@@ -978,8 +1165,16 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _forwardMessage(Map<String, dynamic> m) async {
-    final convs = await Api.conversations();
-    final friends = await Api.friends();
+    List<Map<String, dynamic>> convs;
+    Map<String, dynamic> friends;
+    try {
+      final results = await Future.wait([Api.conversations(), Api.friends()]);
+      convs = results[0] as List<Map<String, dynamic>>;
+      friends = results[1] as Map<String, dynamic>;
+    } catch (e) {
+      _snack(e.toString());
+      return;
+    }
     if (!mounted) return;
     final targets = <Map<String, String>>[];
     for (final c in convs) {
@@ -1003,7 +1198,7 @@ class _ChatScreenState extends State<ChatScreen> {
             const Padding(
               padding: EdgeInsets.all(16),
               child: Text('Mesajı ilet',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
             ),
             for (final t in targets)
               ListTile(
@@ -1031,8 +1226,8 @@ class _ChatScreenState extends State<ChatScreen> {
             forwarded: true);
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Mesaj iletildi.')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Mesaj iletildi.')));
       }
     } catch (e) {
       if (mounted) {
@@ -1077,8 +1272,8 @@ class _ChatScreenState extends State<ChatScreen> {
                         },
                         child: Padding(
                           padding: const EdgeInsets.all(8),
-                          child: Text(emoji,
-                              style: const TextStyle(fontSize: 27)),
+                          child:
+                              Text(emoji, style: const TextStyle(fontSize: 27)),
                         ),
                       ),
                   ],
@@ -1131,8 +1326,7 @@ class _ChatScreenState extends State<ChatScreen> {
             if (mine && !deleted)
               ListTile(
                 leading: const Icon(Icons.delete_outline, color: Colors.red),
-                title: const Text('Sil',
-                    style: TextStyle(color: Colors.red)),
+                title: const Text('Sil', style: TextStyle(color: Colors.red)),
                 onTap: () async {
                   Navigator.pop(sheetContext);
                   try {
@@ -1140,8 +1334,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     _load();
                   } catch (e) {
                     if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(e.toString())));
+                      ScaffoldMessenger.of(context)
+                          .showSnackBar(SnackBar(content: Text(e.toString())));
                     }
                   }
                 },
@@ -1174,16 +1368,14 @@ class _ChatScreenState extends State<ChatScreen> {
                 color: Theme.of(context).brightness == Brightness.dark
                     ? const Color(0xFF1F2C34)
                     : Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 3,
-                  ),
-                ],
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .outlineVariant
+                        .withValues(alpha: 0.6)),
               ),
-              child: Text(
-                  e.value > 1 ? '${e.key} ${e.value}' : e.key,
+              child: Text(e.value > 1 ? '${e.key} ${e.value}' : e.key,
                   style: const TextStyle(fontSize: 13)),
             ),
         ],
@@ -1249,13 +1441,6 @@ class _ChatScreenState extends State<ChatScreen> {
               constraints: BoxConstraints(
                   maxWidth: MediaQuery.of(context).size.width * 0.75),
               decoration: BoxDecoration(
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.07),
-                    blurRadius: 3,
-                    offset: const Offset(0, 1),
-                  ),
-                ],
                 color: mine
                     ? AppSettings.instance.myBubbleColor
                     : (AppSettings.instance.peerBubbleCustom
@@ -1264,10 +1449,10 @@ class _ChatScreenState extends State<ChatScreen> {
                             .colorScheme
                             .surfaceContainerHighest),
                 borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(18),
-                  topRight: const Radius.circular(18),
-                  bottomLeft: Radius.circular(mine ? 18 : 4),
-                  bottomRight: Radius.circular(mine ? 4 : 18),
+                  topLeft: const Radius.circular(14),
+                  topRight: const Radius.circular(14),
+                  bottomLeft: Radius.circular(mine ? 14 : 4),
+                  bottomRight: Radius.circular(mine ? 4 : 14),
                 ),
                 border: isCurrentMatch
                     ? Border.all(color: Colors.amber, width: 3)
@@ -1283,7 +1468,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       child: Text(m['from'].toString(),
                           style: TextStyle(
                               fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w600,
                               color: AppSettings.instance.seedColor)),
                     ),
                   if (m['forwarded'] == true)
@@ -1324,7 +1509,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           Text(reply['from']?.toString() ?? '',
                               style: TextStyle(
                                   fontSize: 12,
-                                  fontWeight: FontWeight.w800,
+                                  fontWeight: FontWeight.w600,
                                   color: textColor)),
                           Text(reply['text']?.toString() ?? '',
                               maxLines: 2,
@@ -1389,9 +1574,26 @@ class _AudioViewState extends State<_AudioView> {
   final AudioPlayer _player = AudioPlayer();
   bool _playing = false;
   bool _loading = false;
+  bool _started = false;
+  String? _error;
+  StreamSubscription<void>? _completeSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _completeSub = _player.onPlayerComplete.listen((_) {
+      if (mounted) {
+        setState(() {
+          _playing = false;
+          _started = false;
+        });
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _completeSub?.cancel();
     _player.dispose();
     super.dispose();
   }
@@ -1399,10 +1601,19 @@ class _AudioViewState extends State<_AudioView> {
   Future<void> _toggle() async {
     if (_playing) {
       await _player.pause();
-      setState(() => _playing = false);
+      if (mounted) setState(() => _playing = false);
       return;
     }
-    setState(() => _loading = true);
+    if (_started) {
+      // Duraklatılan yerden devam et (baştan başlatma).
+      await _player.resume();
+      if (mounted) setState(() => _playing = true);
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final media = await widget.cache
           .putIfAbsent(widget.mediaId, () => Api.media(widget.mediaId));
@@ -1410,14 +1621,20 @@ class _AudioViewState extends State<_AudioView> {
       final ext = media['mime'].toString().contains('wav') ? 'wav' : 'm4a';
       final file = File('${dir.path}/tchat-voice-${widget.mediaId}.$ext');
       if (!await file.exists()) {
-        await file.writeAsBytes(base64Decode(media['data'].toString()));
+        final bytes = await compute(base64Decode, media['data'].toString());
+        await file.writeAsBytes(bytes);
       }
-      _player.onPlayerComplete.listen((_) {
-        if (mounted) setState(() => _playing = false);
-      });
       await _player.play(DeviceFileSource(file.path));
-      if (mounted) setState(() => _playing = true);
+      if (mounted) {
+        setState(() {
+          _playing = true;
+          _started = true;
+        });
+      }
     } catch (_) {
+      // Bozuk önbellek girdisini at; tekrar denemede yeniden indirilsin.
+      widget.cache.remove(widget.mediaId);
+      if (mounted) setState(() => _error = 'Ses yüklenemedi');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -1436,20 +1653,24 @@ class _AudioViewState extends State<_AudioView> {
                   height: 22,
                   child: CircularProgressIndicator(
                       strokeWidth: 2, color: widget.color))
-              : Icon(_playing ? Icons.pause_circle_filled : Icons.play_circle_filled,
-                  size: 36, color: widget.color),
-          onPressed: _toggle,
+              : Icon(
+                  _playing
+                      ? Icons.pause_circle_filled
+                      : Icons.play_circle_filled,
+                  size: 36,
+                  color: widget.color),
+          onPressed: _loading ? null : _toggle,
         ),
         Icon(Icons.graphic_eq, color: widget.color.withValues(alpha: 0.8)),
         const SizedBox(width: 6),
-        Text('${d ~/ 60}:${(d % 60).toString().padLeft(2, '0')}',
+        Text(_error ?? '${d ~/ 60}:${(d % 60).toString().padLeft(2, '0')}',
             style: TextStyle(color: widget.color)),
       ],
     );
   }
 }
 
-class _MediaView extends StatelessWidget {
+class _MediaView extends StatefulWidget {
   final String mediaId;
   final String kind;
   final Map<String, Future<Map<String, dynamic>>> cache;
@@ -1457,30 +1678,74 @@ class _MediaView extends StatelessWidget {
       {required this.mediaId, required this.kind, required this.cache});
 
   @override
+  State<_MediaView> createState() => _MediaViewState();
+}
+
+class _MediaViewState extends State<_MediaView> {
+  Uint8List? _bytes;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final media = await widget.cache
+          .putIfAbsent(widget.mediaId, () => Api.media(widget.mediaId));
+      // base64 çözme her çizimde değil bir kez, arka planda yapılır.
+      final bytes = await compute(base64Decode, media['data'].toString());
+      if (mounted) setState(() => _bytes = bytes);
+    } catch (_) {
+      widget.cache.remove(widget.mediaId);
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final future = cache.putIfAbsent(mediaId, () => Api.media(mediaId));
-    return FutureBuilder<Map<String, dynamic>>(
-      future: future,
-      builder: (context, snap) {
-        if (snap.connectionState != ConnectionState.done) {
-          return const SizedBox(
-              width: 180,
-              height: 120,
-              child: Center(child: CircularProgressIndicator()));
-        }
-        if (snap.hasError || snap.data == null) {
-          return const Text('Medya yüklenemedi.');
-        }
-        final bytes = base64Decode(snap.data!['data'].toString());
-        if (kind == 'image') {
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Image.memory(bytes, width: 240, fit: BoxFit.cover),
-          );
-        }
-        return _VideoView(bytes: bytes, mediaId: mediaId);
-      },
-    );
+    if (_failed) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('Medya yüklenemedi.'),
+          TextButton(
+            onPressed: () {
+              setState(() => _failed = false);
+              _load();
+            },
+            child: const Text('Tekrar dene'),
+          ),
+        ],
+      );
+    }
+    final bytes = _bytes;
+    if (bytes == null) {
+      return const SizedBox(
+          width: 180,
+          height: 120,
+          child: Center(child: CircularProgressIndicator()));
+    }
+    if (widget.kind == 'image') {
+      return GestureDetector(
+        onTap: () => showDialog<void>(
+          context: context,
+          builder: (_) => Dialog(
+            insetPadding: const EdgeInsets.all(12),
+            child: InteractiveViewer(child: Image.memory(bytes)),
+          ),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          // Önizleme sınırlı çözünürlükte çözülür (bellek/hız).
+          child: Image.memory(bytes,
+              width: 240, cacheWidth: 720, fit: BoxFit.cover),
+        ),
+      );
+    }
+    return _VideoView(bytes: bytes, mediaId: widget.mediaId);
   }
 }
 
@@ -1496,17 +1761,36 @@ class _VideoView extends StatefulWidget {
 class _VideoViewState extends State<_VideoView> {
   VideoPlayerController? _controller;
   bool _ready = false;
+  bool _loading = false;
+  bool _failed = false;
 
   Future<void> _init() async {
-    if (_controller != null) return;
-    final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/tchat-${widget.mediaId}.mp4');
-    if (!await file.exists()) {
-      await file.writeAsBytes(widget.bytes);
+    if (_controller != null || _loading) return;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/tchat-${widget.mediaId}.mp4');
+      if (!await file.exists()) {
+        await file.writeAsBytes(widget.bytes);
+      }
+      final controller = VideoPlayerController.file(file);
+      _controller = controller;
+      await controller.initialize();
+      controller.addListener(() {
+        if (mounted) setState(() {});
+      });
+      if (mounted) setState(() => _ready = true);
+      await controller.play();
+    } catch (_) {
+      await _controller?.dispose();
+      _controller = null;
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
-    _controller = VideoPlayerController.file(file);
-    await _controller!.initialize();
-    if (mounted) setState(() => _ready = true);
   }
 
   @override
@@ -1522,11 +1806,19 @@ class _VideoViewState extends State<_VideoView> {
         width: 240,
         height: 140,
         child: Center(
-          child: IconButton(
-            iconSize: 56,
-            icon: const Icon(Icons.play_circle_fill),
-            onPressed: _init,
-          ),
+          child: _loading
+              ? const CircularProgressIndicator()
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      iconSize: 52,
+                      icon: const Icon(Icons.play_circle_fill),
+                      onPressed: _init,
+                    ),
+                    if (_failed) const Text('Video açılamadı.'),
+                  ],
+                ),
         ),
       );
     }
@@ -1536,17 +1828,17 @@ class _VideoViewState extends State<_VideoView> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          AspectRatio(aspectRatio: c.value.aspectRatio, child: VideoPlayer(c)),
+          GestureDetector(
+            onTap: () => c.value.isPlaying ? c.pause() : c.play(),
+            child: AspectRatio(
+                aspectRatio: c.value.aspectRatio, child: VideoPlayer(c)),
+          ),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               IconButton(
                 icon: Icon(c.value.isPlaying ? Icons.pause : Icons.play_arrow),
-                onPressed: () {
-                  setState(() {
-                    c.value.isPlaying ? c.pause() : c.play();
-                  });
-                },
+                onPressed: () => c.value.isPlaying ? c.pause() : c.play(),
               ),
             ],
           ),

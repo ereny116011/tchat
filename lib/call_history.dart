@@ -15,9 +15,7 @@ class CallHistory {
       final raw = await _storage.read(key: _key);
       if (raw == null || raw.isEmpty) return [];
       final list = jsonDecode(raw) as List;
-      return list
-          .map((e) => Map<String, dynamic>.from(e as Map))
-          .toList()
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList()
         ..sort((a, b) =>
             ((b['at'] as num?) ?? 0).compareTo((a['at'] as num?) ?? 0));
     } catch (_) {
@@ -52,6 +50,24 @@ class CallHistory {
   static Future<void> clear() async {
     try {
       await _storage.delete(key: _key);
+    } catch (_) {}
+  }
+
+  static Future<void> clearFor(String name) async {
+    try {
+      await _storage.delete(key: 'tchatCallHistory_$name');
+    } catch (_) {}
+  }
+
+  /// Kullanıcı adı değişince geçmiş yeni ada taşınır (kaybolmaz).
+  static Future<void> renameUser(String oldName, String newName) async {
+    if (oldName == newName) return;
+    try {
+      final raw = await _storage.read(key: 'tchatCallHistory_$oldName');
+      if (raw != null) {
+        await _storage.write(key: 'tchatCallHistory_$newName', value: raw);
+        await _storage.delete(key: 'tchatCallHistory_$oldName');
+      }
     } catch (_) {}
   }
 }

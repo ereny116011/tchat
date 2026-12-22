@@ -7,9 +7,11 @@ import '../api.dart';
 import '../avatar.dart';
 import '../settings.dart';
 import '../sounds.dart';
+import 'account_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key});
+  final VoidCallback onLoggedOut;
+  const SettingsScreen({super.key, required this.onLoggedOut});
 
   @override
   Widget build(BuildContext context) {
@@ -26,6 +28,69 @@ class SettingsScreen extends StatelessWidget {
               children: [
                 const _SectionTitle('Profil', Icons.person_outline),
                 const _ProfileCard(),
+                const _SectionTitle('Hesap', Icons.manage_accounts_outlined),
+                Card(
+                  child: Column(
+                    children: [
+                      ListTile(
+                        leading: const _LeadingIcon(Icons.qr_code_scanner),
+                        title: const Text("Web'de kullan"),
+                        subtitle: const Text('QR kod okutarak web oturumu aç'),
+                        trailing:
+                            const Icon(Icons.chevron_right, color: Colors.grey),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                              builder: (_) => const QrLinkScreen()),
+                        ),
+                      ),
+                      const Divider(indent: 72),
+                      ListTile(
+                        leading: const _LeadingIcon(Icons.alternate_email),
+                        title: const Text('Kullanıcı adını değiştir'),
+                        subtitle: Text(Api.username ?? ''),
+                        trailing:
+                            const Icon(Icons.chevron_right, color: Colors.grey),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(
+                                builder: (_) => const ChangeUsernameScreen()),
+                          );
+                          // Yeni ad listede görünsün diye yenile.
+                          settings.save();
+                        },
+                      ),
+                      const Divider(indent: 72),
+                      ListTile(
+                        leading: const _LeadingIcon(Icons.logout),
+                        title: const Text('Çıkış yap'),
+                        onTap: () async {
+                          await Api.logout();
+                          if (context.mounted) {
+                            Navigator.of(context)
+                                .popUntil((route) => route.isFirst);
+                          }
+                          onLoggedOut();
+                        },
+                      ),
+                      const Divider(indent: 72),
+                      ListTile(
+                        leading: Icon(Icons.delete_outline,
+                            color: Theme.of(context).colorScheme.error),
+                        title: Text('Hesabı sil',
+                            style: TextStyle(
+                                color: Theme.of(context).colorScheme.error)),
+                        subtitle: const Text('Kalıcı olarak silinir'),
+                        trailing:
+                            const Icon(Icons.chevron_right, color: Colors.grey),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                              builder: (_) =>
+                                  DeleteAccountScreen(onDeleted: onLoggedOut)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 const _SectionTitle('Tema', Icons.palette_outlined),
                 Card(
                   child: Padding(
@@ -41,10 +106,8 @@ class SettingsScreen extends StatelessWidget {
                               _PresetCircle(
                                 name: entry.key,
                                 color: entry.value,
-                                selected:
-                                    settings.seedColor == entry.value,
-                                onTap: () =>
-                                    settings.applyPreset(entry.value),
+                                selected: settings.seedColor == entry.value,
+                                onTap: () => settings.applyPreset(entry.value),
                               ),
                           ],
                         ),
@@ -159,7 +222,7 @@ class SettingsScreen extends StatelessWidget {
                 const Padding(
                   padding: EdgeInsets.only(top: 28),
                   child: Center(
-                    child: Text('TChat sürüm 2.0.2',
+                    child: Text('TChat sürüm 2.1.0',
                         style: TextStyle(color: Colors.grey, fontSize: 12.5)),
                   ),
                 ),
@@ -180,16 +243,14 @@ class _SectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 26, 4, 12),
-      child: Row(
-        children: [
-          Icon(icon,
-              size: 20, color: Theme.of(context).colorScheme.primary),
-          const SizedBox(width: 8),
-          Text(text,
-              style:
-                  const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
-        ],
+      padding: const EdgeInsets.fromLTRB(4, 24, 4, 8),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
       ),
     );
   }
@@ -215,25 +276,17 @@ class _PresetCircle extends StatelessWidget {
         width: 62,
         child: Column(
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              width: 50,
-              height: 50,
+            Container(
+              width: 44,
+              height: 44,
               decoration: BoxDecoration(
                 color: color,
                 shape: BoxShape.circle,
                 border: selected
                     ? Border.all(
                         color: Theme.of(context).colorScheme.onSurface,
-                        width: 3)
+                        width: 2.5)
                     : null,
-                boxShadow: [
-                  BoxShadow(
-                    color: color.withValues(alpha: 0.4),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
               ),
               child: selected
                   ? const Icon(Icons.check, color: Colors.white)
@@ -243,8 +296,7 @@ class _PresetCircle extends StatelessWidget {
             Text(name,
                 style: TextStyle(
                     fontSize: 12,
-                    fontWeight:
-                        selected ? FontWeight.w800 : FontWeight.w500)),
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500)),
           ],
         ),
       ),
@@ -258,15 +310,10 @@ class _LeadingIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: 42,
-      height: 42,
-      decoration: BoxDecoration(
-        color: scheme.primary.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(13),
-      ),
-      child: Icon(icon, color: scheme.primary, size: 21),
+    return SizedBox(
+      width: 40,
+      child: Icon(icon,
+          color: Theme.of(context).colorScheme.onSurfaceVariant, size: 22),
     );
   }
 }
@@ -300,9 +347,7 @@ class _ColorRow extends StatelessWidget {
               color: color,
               shape: BoxShape.circle,
               border: Border.all(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .outlineVariant),
+                  color: Theme.of(context).colorScheme.outlineVariant),
             ),
           ),
           const SizedBox(width: 4),
@@ -321,7 +366,7 @@ class _ColorRow extends StatelessWidget {
                 children: [
                   Text(title,
                       style: const TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w800)),
+                          fontSize: 18, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 18),
                   Wrap(
                     spacing: 12,
@@ -339,9 +384,7 @@ class _ColorRow extends StatelessWidget {
                               shape: BoxShape.circle,
                               border: Border.all(
                                 color: c == color
-                                    ? Theme.of(context)
-                                        .colorScheme
-                                        .onSurface
+                                    ? Theme.of(context).colorScheme.onSurface
                                     : Theme.of(context)
                                         .colorScheme
                                         .outlineVariant,
@@ -379,8 +422,8 @@ class _ChatPreview extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF0B141A) : const Color(0xFFECE5DD),
-        borderRadius: BorderRadius.circular(20),
+        color: isDark ? const Color(0xFF111B21) : const Color(0xFFF0F0F0),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -424,14 +467,7 @@ class _PreviewBubble extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 4,
-            offset: const Offset(0, 1),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -483,7 +519,7 @@ class _SoundRow extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
                     child: Text(title,
                         style: const TextStyle(
-                            fontSize: 18, fontWeight: FontWeight.w800)),
+                            fontSize: 18, fontWeight: FontWeight.w600)),
                   ),
                   for (final e in Sounds.options.entries)
                     ListTile(
@@ -498,8 +534,7 @@ class _SoundRow extends StatelessWidget {
                       title: Text(e.value),
                       trailing: e.key == value
                           ? Icon(Icons.check_circle,
-                              color:
-                                  Theme.of(context).colorScheme.primary)
+                              color: Theme.of(context).colorScheme.primary)
                           : IconButton(
                               icon: const Icon(Icons.play_circle_outline),
                               tooltip: 'Dinle',
@@ -521,7 +556,6 @@ class _SoundRow extends StatelessWidget {
   }
 }
 
-
 /// Profil fotoğrafı ve durum yazısı (sunucuda chat:profile).
 class _ProfileCard extends StatefulWidget {
   const _ProfileCard();
@@ -533,8 +567,10 @@ class _ProfileCard extends StatefulWidget {
 class _ProfileCardState extends State<_ProfileCard> {
   final _status = TextEditingController();
   String _photo = '';
+  String _savedStatus = '';
   bool _loading = true;
   bool _busy = false;
+  String? _loadError;
 
   @override
   void initState() {
@@ -549,55 +585,123 @@ class _ProfileCardState extends State<_ProfileCard> {
   }
 
   Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
     try {
       final profile = await Api.chatProfile();
       if (!mounted) return;
       setState(() {
         _status.text = profile['status']?.toString() ?? '';
+        _savedStatus = _status.text;
         _photo = profile['photo']?.toString() ?? '';
         _loading = false;
       });
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadError = e.toString();
+        });
+      }
+    }
+  }
+
+  void _snack(String text) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
     }
   }
 
   Future<void> _pickPhoto() async {
-    final picked = await ImagePicker().pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 256,
-      maxHeight: 256,
-      imageQuality: 70,
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Galeriden seç'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Kamerayla çek'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
     );
-    if (picked == null) return;
-    final bytes = await picked.readAsBytes();
-    if (bytes.length > 200000) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Fotoğraf çok büyük, daha küçük bir tane seç.')));
+    if (source == null) return;
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 256,
+        maxHeight: 256,
+        imageQuality: 70,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 200000) {
+        _snack('Fotoğraf çok büyük, daha küçük bir tane seç.');
+        return;
       }
-      return;
+      final lower = picked.path.toLowerCase();
+      final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
+      final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
+      await _save(photo: dataUri);
+    } catch (e) {
+      _snack('Fotoğraf seçilemedi: $e');
     }
-    final lower = picked.path.toLowerCase();
-    final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
-    final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
-    await _save(photo: dataUri);
+  }
+
+  Future<void> _removePhoto() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Profil fotoğrafını kaldır'),
+        content: const Text('Profil fotoğrafın kaldırılsın mı?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Vazgeç')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Kaldır')),
+        ],
+      ),
+    );
+    if (ok == true) await _save(photo: '');
   }
 
   Future<void> _save({String? photo}) async {
+    final status = _status.text.trim();
+    final statusChanged = photo == null && status != _savedStatus;
+    if (photo == null && !statusChanged) {
+      _snack('Değişiklik yok.');
+      return;
+    }
     setState(() => _busy = true);
     try {
+      // Yalnızca değişen alan gönderilir; başka cihazda güncellenen
+      // durum/fotoğraf sessizce ezilmez.
       await Api.saveChatProfile(
-          status: _status.text.trim(), photo: photo);
+        status: statusChanged ? status : null,
+        photo: photo,
+      );
       if (!mounted) return;
-      if (photo != null) setState(() => _photo = photo);
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Profil kaydedildi.')));
+      setState(() {
+        if (photo != null) _photo = photo;
+        if (statusChanged) _savedStatus = status;
+      });
+      _snack(
+          photo == '' ? 'Profil fotoğrafı kaldırıldı.' : 'Profil kaydedildi.');
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString())));
-      }
+      _snack(e.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -610,6 +714,22 @@ class _ProfileCardState extends State<_ProfileCard> {
         child: Padding(
           padding: EdgeInsets.all(24),
           child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+    if (_loadError != null) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            children: [
+              Text('Profil yüklenemedi.\n$_loadError',
+                  textAlign: TextAlign.center),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                  onPressed: _load, child: const Text('Tekrar dene')),
+            ],
+          ),
         ),
       );
     }
@@ -629,7 +749,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     children: [
                       Text(Api.username ?? '',
                           style: const TextStyle(
-                              fontSize: 18, fontWeight: FontWeight.w800)),
+                              fontSize: 18, fontWeight: FontWeight.w600)),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 8,
@@ -642,8 +762,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                           ),
                           if (_photo.isNotEmpty)
                             TextButton(
-                              onPressed:
-                                  _busy ? null : () => _save(photo: ''),
+                              onPressed: _busy ? null : _removePhoto,
                               child: const Text('Kaldır'),
                             ),
                         ],
@@ -656,6 +775,7 @@ class _ProfileCardState extends State<_ProfileCard> {
             const SizedBox(height: 16),
             TextField(
               controller: _status,
+              onChanged: (_) => setState(() {}),
               maxLength: 100,
               decoration: const InputDecoration(
                 labelText: 'Durum yazısı',
@@ -667,8 +787,10 @@ class _ProfileCardState extends State<_ProfileCard> {
             SizedBox(
               width: double.infinity,
               child: FilledButton(
-                onPressed: _busy ? null : () => _save(),
-                child: Text(_busy ? 'Kaydediliyor...' : 'Profili kaydet'),
+                onPressed: _busy || _status.text.trim() == _savedStatus
+                    ? null
+                    : () => _save(),
+                child: Text(_busy ? 'Kaydediliyor...' : 'Durumu kaydet'),
               ),
             ),
           ],

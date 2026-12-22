@@ -45,4 +45,14 @@ class ChatPrefs {
     if (!set.remove(id)) set.add(id);
     await _save();
   }
+
+  /// Hesap silinince yerel tercihler de silinir.
+  static Future<void> clearAll() async {
+    pinned.clear();
+    archived.clear();
+    muted.clear();
+    try {
+      await _storage.delete(key: 'tchatChatPrefs');
+    } catch (_) {}
+  }
 }

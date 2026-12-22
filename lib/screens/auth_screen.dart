@@ -38,8 +38,13 @@ class _AuthScreenState extends State<AuthScreen> {
       setState(() => _error = 'Kullanıcı adı gerekli.');
       return;
     }
-    if (_registerMode && _email.text.trim().isEmpty) {
-      setState(() => _error = 'E-posta gerekli.');
+    if (user.contains(RegExp(r'\s'))) {
+      setState(() => _error = 'Kullanıcı adında boşluk olamaz.');
+      return;
+    }
+    if (_registerMode &&
+        !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_email.text.trim())) {
+      setState(() => _error = 'Geçerli bir e-posta adresi yaz.');
       return;
     }
     if (password.length < 8) {
@@ -79,19 +84,8 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final seed = AppSettings.instance.seedColor;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      body: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: isDark
-                ? [seed.withValues(alpha: 0.35), const Color(0xFF0B141A)]
-                : [seed.withValues(alpha: 0.22), const Color(0xFFF7F8F7)],
-          ),
-        ),
-        child: SafeArea(
+      body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -103,36 +97,22 @@ class _AuthScreenState extends State<AuthScreen> {
                 children: [
                   Center(
                     child: Container(
-                      width: 84,
-                      height: 84,
+                      width: 64,
+                      height: 64,
                       decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            seed,
-                            Color.lerp(seed, Colors.black, 0.25)!,
-                          ],
-                        ),
-                        borderRadius: BorderRadius.circular(26),
-                        boxShadow: [
-                          BoxShadow(
-                            color: seed.withValues(alpha: 0.45),
-                            blurRadius: 24,
-                            offset: const Offset(0, 10),
-                          ),
-                        ],
+                        color: seed,
+                        borderRadius: BorderRadius.circular(16),
                       ),
                       alignment: Alignment.center,
                       child: const Icon(Icons.chat_bubble,
-                          size: 44, color: Colors.white),
+                          size: 34, color: Colors.white),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   const Text('TChat',
                       textAlign: TextAlign.center,
                       style:
-                          TextStyle(fontSize: 30, fontWeight: FontWeight.bold)),
+                          TextStyle(fontSize: 26, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 6),
                   Text(
                     _registerMode
@@ -183,7 +163,9 @@ class _AuthScreenState extends State<AuthScreen> {
                         icon: Icon(_showPassword
                             ? Icons.visibility_off_outlined
                             : Icons.visibility_outlined),
-                        tooltip: _showPassword ? 'Parolayı gizle' : 'Parolayı göster',
+                        tooltip: _showPassword
+                            ? 'Parolayı gizle'
+                            : 'Parolayı göster',
                         onPressed: () =>
                             setState(() => _showPassword = !_showPassword),
                       ),
@@ -204,9 +186,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .errorContainer,
+                        color: Theme.of(context).colorScheme.errorContainer,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Row(
@@ -232,7 +212,6 @@ class _AuthScreenState extends State<AuthScreen> {
                         ? 'Bekleyin...'
                         : (_registerMode ? 'Hesabı Oluştur' : 'Giriş Yap')),
                   ),
-
                   const SizedBox(height: 20),
                   const Row(children: [
                     Expanded(child: Divider()),
@@ -265,7 +244,6 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
             ),
           ),
-        ),
         ),
       ),
     );

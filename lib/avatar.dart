@@ -21,18 +21,30 @@ class UserAvatar extends StatelessWidget {
     this.isGroup = false,
   });
 
+  // Çözülmüş fotoğraflar önbellekte tutulur; liste kaydırılırken aynı
+  // base64 her çizimde yeniden çözülmez.
+  static final Map<String, ImageProvider> _cache = {};
+
   ImageProvider? get _image {
     final p = photo;
     if (p == null || p.isEmpty) return null;
-    if (p.startsWith('http')) return NetworkImage(p);
-    if (p.startsWith('data:image')) {
+    final cached = _cache[p];
+    if (cached != null) return cached;
+    ImageProvider? provider;
+    if (p.startsWith('http')) {
+      provider = NetworkImage(p);
+    } else if (p.startsWith('data:image')) {
       try {
-        return MemoryImage(base64Decode(p.split(',').last));
+        provider = MemoryImage(base64Decode(p.split(',').last));
       } catch (_) {
         return null;
       }
     }
-    return null;
+    if (provider != null) {
+      if (_cache.length > 30) _cache.clear();
+      _cache[p] = provider;
+    }
+    return provider;
   }
 
   @override
@@ -48,7 +60,7 @@ class UserAvatar extends StatelessWidget {
               style: TextStyle(
                   color: seed,
                   fontSize: radius * 0.73,
-                  fontWeight: FontWeight.w800)),
+                  fontWeight: FontWeight.w600)),
     );
     if (!online) return avatar;
     return Stack(
@@ -64,8 +76,7 @@ class UserAvatar extends StatelessWidget {
               color: const Color(0xFF22C55E),
               shape: BoxShape.circle,
               border: Border.all(
-                  color: Theme.of(context).scaffoldBackgroundColor,
-                  width: 2),
+                  color: Theme.of(context).scaffoldBackgroundColor, width: 2),
             ),
           ),
         ),

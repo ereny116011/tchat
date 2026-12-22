@@ -41,6 +41,9 @@ class CallManager {
   String _direction = 'outgoing';
   int _connectedAtMs = 0;
   bool _recorded = true;
+  bool _ending = false;
+  bool _polling = false;
+  int _signalSince = 0;
 
   bool get inCall => _pc != null;
 
@@ -152,6 +155,7 @@ class CallManager {
 
   /// Arayan taraf: offer gönderir, answer/ICE için yoklamaya başlar.
   Future<void> startCall(String peerUser, {bool video = false}) async {
+    if (inCall) throw Exception('Zaten bir arama sürüyor.');
     if (!await _micPermission()) {
       throw Exception('Mikrofon izni gerekli.');
     }
@@ -165,19 +169,49 @@ class CallManager {
     _connectedAtMs = 0;
     _recorded = false;
     _callStartedAt = DateTime.now().millisecondsSinceEpoch;
-    _pc = await _createPc(peerUser);
-    final offer = await _pc!.createOffer(
-        {'offerToReceiveAudio': true, 'offerToReceiveVideo': video});
-    await _pc!.setLocalDescription(offer);
-    // video bayrağı yeni; eski sürüm bilinmeyen alanı yok sayar (sesli açar).
-    await Api.sendSignal(peerUser,
-        {'kind': 'offer', 'sdp': _improveSdp(offer.sdp), 'video': video});
+    _signalSince = _callStartedAt - 60000;
+    _seenSignals.clear();
+    try {
+      _pc = await _createPc(peerUser);
+      final offer = await _pc!.createOffer(
+          {'offerToReceiveAudio': true, 'offerToReceiveVideo': video});
+      await _pc!.setLocalDescription(offer);
+      // video bayrağı yeni; eski sürüm bilinmeyen alanı yok sayar (sesli açar).
+      await Api.sendSignal(peerUser,
+          {'kind': 'offer', 'sdp': _improveSdp(offer.sdp), 'video': video});
+    } catch (_) {
+      await _cleanup();
+      rethrow;
+    }
     _startPolling();
+  }
+
+  /// Yarım kalan arama durumunu (mikrofon/kamera dahil) temizler.
+  Future<void> _cleanup() async {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    for (final track in _localStream?.getTracks() ?? []) {
+      await track.stop();
+    }
+    await _localStream?.dispose();
+    _localStream = null;
+    _remoteStream = null;
+    if (_renderersReady) {
+      localRenderer.srcObject = null;
+      remoteRenderer.srcObject = null;
+    }
+    await _pc?.close();
+    _pc = null;
+    peer = null;
+    video = false;
+    cameraOn = false;
+    muted = false;
   }
 
   /// Aranan taraf: gelen offer'ı kabul eder.
   Future<void> acceptCall(String peerUser, String offerSdp,
       {bool video = false}) async {
+    if (inCall) throw Exception('Zaten bir arama sürüyor.');
     if (!await _micPermission()) {
       throw Exception('Mikrofon izni gerekli.');
     }
@@ -191,13 +225,20 @@ class CallManager {
     _connectedAtMs = 0;
     _recorded = false;
     _callStartedAt = DateTime.now().millisecondsSinceEpoch;
-    _pc = await _createPc(peerUser);
-    await _pc!.setRemoteDescription(RTCSessionDescription(offerSdp, 'offer'));
-    final answer = await _pc!.createAnswer(
-        {'offerToReceiveAudio': true, 'offerToReceiveVideo': video});
-    await _pc!.setLocalDescription(answer);
-    await Api.sendSignal(
-        peerUser, {'kind': 'answer', 'sdp': _improveSdp(answer.sdp)});
+    _signalSince = _callStartedAt - 60000;
+    _seenSignals.clear();
+    try {
+      _pc = await _createPc(peerUser);
+      await _pc!.setRemoteDescription(RTCSessionDescription(offerSdp, 'offer'));
+      final answer = await _pc!.createAnswer(
+          {'offerToReceiveAudio': true, 'offerToReceiveVideo': video});
+      await _pc!.setLocalDescription(answer);
+      await Api.sendSignal(
+          peerUser, {'kind': 'answer', 'sdp': _improveSdp(answer.sdp)});
+    } catch (_) {
+      await _cleanup();
+      rethrow;
+    }
     _startPolling();
   }
 
@@ -224,19 +265,31 @@ class CallManager {
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       final p = peer;
-      if (p == null || _pc == null) return;
+      if (p == null || _pc == null || _polling) return;
+      _polling = true;
       try {
-        final msgs = await Api.messages(p,
-            after: _callStartedAt - 60000);
+        // Yalnızca sinyaller çekilir; metin mesajları çözülmez ve
+        // her saniye aynı geçmiş yeniden indirilmez.
+        final msgs = await Api.signals(p, after: _signalSince);
+        _signalSince = DateTime.now().millisecondsSinceEpoch - 10000;
         for (final m in msgs) {
-          if (m['type'] != 'signal' || m['from'] == Api.username) continue;
+          if (m['from'] == Api.username) continue;
           final id = m['id'].toString();
-          if (_seenSignals.contains(id)) continue;
-          _seenSignals.add(id);
-          await _handleSignal(m['body'].toString());
+          if (!_seenSignals.add(id)) continue;
+          // Pencere, kabulden önce gönderilmiş ICE adaylarını kaçırmamak
+          // için geniş; ama önceki aramanın kapatma/cevap sinyali yeni
+          // aramayı etkilememeli. ICE dışındakiler bu aramadan yeni olmalı.
+          final createdAt = (m['createdAt'] as num?)?.toInt() ?? 0;
+          final body = m['body'].toString();
+          if (createdAt < _callStartedAt - 2000 && !body.contains('"ice"')) {
+            continue;
+          }
+          await _handleSignal(body);
         }
       } catch (_) {
         // Ağ hatasında bir sonraki yoklamada tekrar denenir.
+      } finally {
+        _polling = false;
       }
     });
   }
@@ -291,44 +344,34 @@ class CallManager {
   }
 
   Future<void> endCall({bool notifyPeer = true}) async {
-    if (_connectedAtMs != 0) Sounds.play('discord-ayril');
-    if (!_recorded && peer != null) {
-      _recorded = true;
-      final durationSec = _connectedAtMs == 0
-          ? 0
-          : (DateTime.now().millisecondsSinceEpoch - _connectedAtMs) ~/ 1000;
-      await CallHistory.add(
-        peer: peer!,
-        video: video,
-        direction: _direction,
-        status: durationSec > 0
-            ? 'completed'
-            : (_direction == 'incoming' ? 'missed' : 'no_answer'),
-        durationSec: durationSec,
-      );
+    if (_ending) return; // Kapatma, kopma ve zaman aşımı çakışabilir.
+    _ending = true;
+    try {
+      if (_connectedAtMs != 0) Sounds.play('discord-ayril');
+      if (!_recorded && peer != null) {
+        _recorded = true;
+        final durationSec = _connectedAtMs == 0
+            ? 0
+            : (DateTime.now().millisecondsSinceEpoch - _connectedAtMs) ~/ 1000;
+        await CallHistory.add(
+          peer: peer!,
+          video: video,
+          direction: _direction,
+          status: durationSec > 0
+              ? 'completed'
+              : (_direction == 'incoming' ? 'missed' : 'no_answer'),
+          durationSec: durationSec,
+        );
+      }
+      final p = peer;
+      if (notifyPeer && p != null) {
+        await _ignore(Api.sendSignal(p, {'kind': 'hangup'}));
+      }
+      await _cleanup();
+      onEnded?.call();
+    } finally {
+      _ending = false;
     }
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    final p = peer;
-    if (notifyPeer && p != null) {
-      await _ignore(Api.sendSignal(p, {'kind': 'hangup'}));
-    }
-    for (final track in _localStream?.getTracks() ?? []) {
-      await track.stop();
-    }
-    await _localStream?.dispose();
-    _localStream = null;
-    _remoteStream = null;
-    if (_renderersReady) {
-      localRenderer.srcObject = null;
-      remoteRenderer.srcObject = null;
-    }
-    video = false;
-    cameraOn = false;
-    await _pc?.close();
-    _pc = null;
-    peer = null;
-    onEnded?.call();
   }
 }
 
@@ -349,6 +392,7 @@ class IncomingCallScreen extends StatefulWidget {
 
 class _IncomingCallScreenState extends State<IncomingCallScreen> {
   Timer? _timeout;
+  bool _busy = false;
 
   String get from => widget.from;
   String get offerSdp => widget.offerSdp;
@@ -375,24 +419,14 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   Widget build(BuildContext context) {
     final seed = AppSettings.instance.seedColor;
     return Scaffold(
-      body: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Color.lerp(seed, Colors.black, 0.45)!,
-              const Color(0xFF0B141A),
-            ],
-          ),
-        ),
-        child: SafeArea(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              CircleAvatar(
-                radius: 52,
-                backgroundColor: seed,
+      backgroundColor: const Color(0xFF111B21),
+      body: SafeArea(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircleAvatar(
+              radius: 52,
+              backgroundColor: seed,
               child: Text(from.isNotEmpty ? from[0].toUpperCase() : '?',
                   style: const TextStyle(fontSize: 40, color: Colors.white)),
             ),
@@ -400,7 +434,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
             Text(from,
                 style: const TextStyle(
                     fontSize: 27,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w600,
                     color: Colors.white)),
             const SizedBox(height: 8),
             Text(video ? 'Görüntülü arama...' : 'Sesli arama...',
@@ -412,39 +446,49 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
                 FloatingActionButton(
                   heroTag: 'reject',
                   backgroundColor: Colors.red,
-                  onPressed: () async {
-                    await CallManager.instance.rejectCall(from, video: video);
-                    if (context.mounted) Navigator.of(context).pop();
-                  },
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          setState(() => _busy = true);
+                          await CallManager.instance
+                              .rejectCall(from, video: video);
+                          if (context.mounted) {
+                            Navigator.of(context).pop();
+                          }
+                        },
                   child: const Icon(Icons.call_end, color: Colors.white),
                 ),
                 const SizedBox(width: 48),
                 FloatingActionButton(
                   heroTag: 'accept',
                   backgroundColor: AppSettings.instance.seedColor,
-                  onPressed: () async {
-                    try {
-                      await CallManager.instance.acceptCall(from, offerSdp, video: video);
-                      if (context.mounted) {
-                        Navigator.of(context).pushReplacement(
-                          MaterialPageRoute(
-                              builder: (_) => CallScreen(peer: from)),
-                        );
-                      }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(e.toString())));
-                        Navigator.of(context).pop();
-                      }
-                    }
-                  },
-                  child: Icon(video ? Icons.videocam : Icons.call, color: Colors.white),
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          setState(() => _busy = true);
+                          try {
+                            await CallManager.instance
+                                .acceptCall(from, offerSdp, video: video);
+                            if (context.mounted) {
+                              Navigator.of(context).pushReplacement(
+                                MaterialPageRoute(
+                                    builder: (_) => CallScreen(peer: from)),
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(e.toString())));
+                              Navigator.of(context).pop();
+                            }
+                          }
+                        },
+                  child: Icon(video ? Icons.videocam : Icons.call,
+                      color: Colors.white),
                 ),
               ],
             ),
-            ],
-          ),
+          ],
         ),
       ),
     );
@@ -462,6 +506,7 @@ class CallScreen extends StatefulWidget {
 
 class _CallScreenState extends State<CallScreen> {
   Timer? _timer;
+  Timer? _timeout;
   int _seconds = 0;
   bool _connected = false;
 
@@ -480,7 +525,7 @@ class _CallScreenState extends State<CallScreen> {
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_connected && mounted) setState(() => _seconds++);
     });
-    Timer(const Duration(seconds: 45), () async {
+    _timeout = Timer(const Duration(seconds: 45), () async {
       if (!_connected && mounted) {
         await CallManager.instance.endCall();
         if (mounted) Navigator.of(context).maybePop();
@@ -491,6 +536,11 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _timeout?.cancel();
+    // Eski ekranın geri çağrıları bir sonraki aramayı etkilemesin.
+    CallManager.instance.onConnected = null;
+    CallManager.instance.onEnded = null;
+    CallManager.instance.onRemoteStream = null;
     super.dispose();
   }
 
@@ -523,8 +573,7 @@ class _CallScreenState extends State<CallScreen> {
               manager.toggleCamera();
               setState(() {});
             },
-            child:
-                Icon(manager.cameraOn ? Icons.videocam : Icons.videocam_off),
+            child: Icon(manager.cameraOn ? Icons.videocam : Icons.videocam_off),
           ),
           const SizedBox(width: 24),
           FloatingActionButton(
@@ -592,45 +641,30 @@ class _CallScreenState extends State<CallScreen> {
     }
     final seed = AppSettings.instance.seedColor;
     return Scaffold(
-      body: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Color.lerp(seed, Colors.black, 0.45)!,
-              const Color(0xFF0B141A),
-            ],
-          ),
-        ),
-        child: SafeArea(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              CircleAvatar(
-                radius: 52,
-                backgroundColor: seed,
-                child: Text(
-                    widget.peer.isNotEmpty
-                        ? widget.peer[0].toUpperCase()
-                        : '?',
-                    style:
-                        const TextStyle(fontSize: 42, color: Colors.white)),
-              ),
-              const SizedBox(height: 22),
-              Text(widget.peer,
-                  style: const TextStyle(
-                      fontSize: 27,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white)),
-              const SizedBox(height: 8),
-              Text(_connected ? _duration : 'Bağlanıyor...',
-                  style:
-                      const TextStyle(color: Colors.white70, fontSize: 16)),
-              const SizedBox(height: 52),
-              controls,
-            ],
-          ),
+      backgroundColor: const Color(0xFF111B21),
+      body: SafeArea(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircleAvatar(
+              radius: 52,
+              backgroundColor: seed,
+              child: Text(
+                  widget.peer.isNotEmpty ? widget.peer[0].toUpperCase() : '?',
+                  style: const TextStyle(fontSize: 42, color: Colors.white)),
+            ),
+            const SizedBox(height: 22),
+            Text(widget.peer,
+                style: const TextStyle(
+                    fontSize: 27,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white)),
+            const SizedBox(height: 8),
+            Text(_connected ? _duration : 'Bağlanıyor...',
+                style: const TextStyle(color: Colors.white70, fontSize: 16)),
+            const SizedBox(height: 52),
+            controls,
+          ],
         ),
       ),
     );

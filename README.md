@@ -13,6 +13,8 @@ kullanılır. Google, Microsoft, Xbox ve GitHub ile de giriş yapılabilir.
 - Mesaj cevaplama, emoji tepkisi, düzenleme, silme ve iletme
 - Çevrimiçi durumu, son görülme ve "yazıyor..." göstergesi
 - Profil fotoğrafı ve durum yazısı
+- Kullanıcı adı değiştirme ve hesap silme (Ayarlar > Hesap)
+- Web'de kullan: QR kod okutarak ya da kodu elle girerek web oturumu açma
 - Sohbet sabitleme, arşivleme ve sessize alma
 - Sesli ve görüntülü arama (WebRTC, cihazlar arasında)
 - Aramalar sekmesi: arama geçmişi, cevapsız aramalar, tekrar arama
@@ -36,7 +38,7 @@ kullanılır. Google, Microsoft, Xbox ve GitHub ile de giriş yapılabilir.
 - Arama sinyali sohbet API'sinden gider; ses ve görüntü cihazlar arasında
   akar (STUN var, TURN yok; bazı ağlarda arama bağlanamayabilir)
 - Push bildirimi yoktur; yeni mesaj ve gelen arama uygulama açıkken
-  yoklamayla bulunur (sohbette 2 sn, ana ekranda 5 sn)
+  yoklamayla bulunur (sohbette 2 sn, ana ekranda 5 sn; uygulama arka plandayken yoklama durur)
 
 ## İndirme
 

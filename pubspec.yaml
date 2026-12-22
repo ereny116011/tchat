@@ -1,7 +1,7 @@
 name: tchat
 description: "TChat — Turbolu hesabıyla arkadaşlarınla yazılı ve sesli sohbet."
 publish_to: 'none'
-version: 2.0.2+32
+version: 2.1.0+33
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -23,6 +23,7 @@ dependencies:
   cryptography: ^2.7.0
   audioplayers: ^6.1.0
   record: ^6.1.2
+  mobile_scanner: ^7.5.1
 
 dev_dependencies:
   flutter_test:

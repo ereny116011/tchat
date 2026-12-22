@@ -30,18 +30,30 @@ class _TChatAppState extends State<TChatApp> {
   }
 
   Future<void> _restoreSession() async {
-    await AppSettings.instance.load();
-    await ChatPrefs.load();
-    await Notifications.init();
-    await Api.loadToken();
+    // Bağımsız yüklemeler aynı anda yapılır; açılış beklemez.
+    await Future.wait([
+      AppSettings.instance.load(),
+      ChatPrefs.load(),
+      Notifications.init(),
+      Api.loadToken(),
+    ]);
     if (Api.token != null) {
       try {
         final profile = await Api.profile();
         Api.username = profile['username']?.toString() ?? Api.username;
         _loggedIn = true;
+      } on ApiException catch (e) {
+        // Yalnızca oturum gerçekten geçersizse çıkış yapılır. İnternet
+        // yokken açılışta token silinmez; ana ekran hatayı gösterip
+        // yeniden deneme sunar.
+        if (e.status == 401) {
+          await Api.clearToken();
+          _loggedIn = false;
+        } else {
+          _loggedIn = true;
+        }
       } catch (_) {
-        await Api.clearToken();
-        _loggedIn = false;
+        _loggedIn = true;
       }
     }
     if (mounted) setState(() => _loading = false);
@@ -60,31 +72,28 @@ class _TChatAppState extends State<TChatApp> {
       scaffoldBackgroundColor:
           isDark ? const Color(0xFF0B141A) : const Color(0xFFF7F8F7),
       appBarTheme: AppBarTheme(
-        backgroundColor:
-            isDark ? const Color(0xFF1F2C34) : Colors.white,
+        backgroundColor: isDark ? const Color(0xFF1F2C34) : Colors.white,
         foregroundColor: scheme.onSurface,
         elevation: 0,
         scrolledUnderElevation: 0.5,
         centerTitle: false,
         titleTextStyle: TextStyle(
           color: scheme.onSurface,
-          fontSize: 21,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.3,
+          fontSize: 19,
+          fontWeight: FontWeight.w600,
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor:
-            isDark ? const Color(0xFF1F2C34) : Colors.white,
+        backgroundColor: isDark ? const Color(0xFF1F2C34) : Colors.white,
         indicatorColor: seed.withValues(alpha: 0.18),
         elevation: 0,
-        height: 68,
+        height: 64,
         labelTextStyle: WidgetStateProperty.resolveWith(
           (states) => TextStyle(
             fontSize: 12.5,
             fontWeight: states.contains(WidgetState.selected)
-                ? FontWeight.w700
-                : FontWeight.w500,
+                ? FontWeight.w600
+                : FontWeight.w400,
           ),
         ),
       ),
@@ -93,7 +102,7 @@ class _TChatAppState extends State<TChatApp> {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(12),
           side: BorderSide(
             color: scheme.outlineVariant.withValues(alpha: 0.5),
           ),
@@ -105,15 +114,15 @@ class _TChatAppState extends State<TChatApp> {
             ? const Color(0xFF2A3942)
             : scheme.surfaceContainerHighest.withValues(alpha: 0.55),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide(color: seed, width: 1.6),
         ),
         contentPadding:
@@ -126,21 +135,20 @@ class _TChatAppState extends State<TChatApp> {
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(10),
           ),
-          textStyle:
-              const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(10),
           ),
           side: BorderSide(color: scheme.outlineVariant),
           textStyle:
-              const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+              const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
         ),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
@@ -152,22 +160,20 @@ class _TChatAppState extends State<TChatApp> {
           selectedForegroundColor: scheme.onSurface,
           side: BorderSide.none,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(10),
           ),
-          textStyle:
-              const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
       ),
       listTileTheme: ListTileThemeData(
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(10),
         ),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
         titleTextStyle: TextStyle(
           color: scheme.onSurface,
-          fontSize: 16,
-          fontWeight: FontWeight.w600,
+          fontSize: 15.5,
+          fontWeight: FontWeight.w500,
         ),
         subtitleTextStyle: TextStyle(
           color: scheme.onSurfaceVariant,
@@ -176,27 +182,27 @@ class _TChatAppState extends State<TChatApp> {
       ),
       dialogTheme: DialogThemeData(
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(14),
         ),
       ),
       bottomSheetTheme: const BottomSheetThemeData(
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
         ),
         showDragHandle: true,
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(10),
         ),
       ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: seed,
         foregroundColor: Colors.white,
-        elevation: 3,
+        elevation: 1,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(14),
         ),
       ),
       dividerTheme: DividerThemeData(
@@ -212,28 +218,20 @@ class _TChatAppState extends State<TChatApp> {
     return AnimatedBuilder(
       animation: AppSettings.instance,
       builder: (context, _) => MaterialApp(
-      title: 'TChat',
-      debugShowCheckedModeBanner: false,
-      theme: _theme(Brightness.light),
-      darkTheme: _theme(Brightness.dark),
-      themeMode: AppSettings.instance.themeMode,
-      home: _loading
-          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-          : _loggedIn
-              ? HomeScreen(
-                  onLoggedOut: () => setState(() => _loggedIn = false),
-                  onToggleTheme: () {
-                    final settings = AppSettings.instance;
-                    settings.themeMode =
-                        settings.themeMode == ThemeMode.dark
-                            ? ThemeMode.light
-                            : ThemeMode.dark;
-                    settings.save();
-                  },
-                )
-              : AuthScreen(
-                  onLoggedIn: () => setState(() => _loggedIn = true),
-                ),
+        title: 'TChat',
+        debugShowCheckedModeBanner: false,
+        theme: _theme(Brightness.light),
+        darkTheme: _theme(Brightness.dark),
+        themeMode: AppSettings.instance.themeMode,
+        home: _loading
+            ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+            : _loggedIn
+                ? HomeScreen(
+                    onLoggedOut: () => setState(() => _loggedIn = false),
+                  )
+                : AuthScreen(
+                    onLoggedIn: () => setState(() => _loggedIn = true),
+                  ),
       ),
     );
   }

@@ -38,8 +38,8 @@ class E2ee {
   /// İki taraf da aynı kodu görürse anahtarlar değişmemiştir.
   static Future<String?> safetyCode(String peer) async {
     await ensureKeys();
-    final data = await Api.get(
-        '/api/chat/keys?user=${Uri.encodeQueryComponent(peer)}');
+    final data =
+        await Api.get('/api/chat/keys?user=${Uri.encodeQueryComponent(peer)}');
     final encoded = (data as Map)['publicKey']?.toString();
     if (encoded == null || encoded.isEmpty) return null;
     final mine = await _keyPair!.extractPublicKey();
@@ -53,32 +53,40 @@ class E2ee {
         '${digits.substring(8, 12)}';
   }
 
+  static Future<void>? _ensureInFlight;
+
   /// Anahtar çiftini yükler/üretir ve açık anahtarı sunucuya yazar.
-  static Future<void> ensureKeys() async {
-    if (_keyPair != null) return;
+  /// Eşzamanlı çağrılar aynı işi bekler (yarış olmaz).
+  static Future<void> ensureKeys() {
+    if (_keyPair != null) return Future.value();
+    return _ensureInFlight ??= _ensureKeys().whenComplete(() {
+      _ensureInFlight = null;
+    });
+  }
+
+  static Future<void> _ensureKeys() async {
     final stored = await _storage.read(key: _privateKeyKey);
     if (stored != null) {
       _keyPair = await _x25519.newKeyPairFromSeed(base64Decode(stored));
     } else {
       _keyPair = await _x25519.newKeyPair();
       final seed = await _keyPair!.extractPrivateKeyBytes();
-      await _storage.write(
-          key: _privateKeyKey, value: base64Encode(seed));
+      await _storage.write(key: _privateKeyKey, value: base64Encode(seed));
     }
     final publicKey = await _keyPair!.extractPublicKey();
-    await Api.post('/api/chat/keys',
-        {'publicKey': base64Encode(publicKey.bytes)});
+    await Api.post(
+        '/api/chat/keys', {'publicKey': base64Encode(publicKey.bytes)});
   }
 
   static Future<SecretKey?> _sharedKeyFor(String peer) async {
     if (_sharedKeys.containsKey(peer)) return _sharedKeys[peer];
     await ensureKeys();
-    final data = await Api.get(
-        '/api/chat/keys?user=${Uri.encodeQueryComponent(peer)}');
+    final data =
+        await Api.get('/api/chat/keys?user=${Uri.encodeQueryComponent(peer)}');
     final encoded = (data as Map)['publicKey']?.toString();
     if (encoded == null || encoded.isEmpty) return null;
-    final remotePublic = SimplePublicKey(base64Decode(encoded),
-        type: KeyPairType.x25519);
+    final remotePublic =
+        SimplePublicKey(base64Decode(encoded), type: KeyPairType.x25519);
     final shared = await _x25519.sharedSecretKey(
         keyPair: _keyPair!, remotePublicKey: remotePublic);
     final derived = await _hkdf.deriveKey(
@@ -117,5 +125,16 @@ class E2ee {
     } catch (_) {
       return '🔒 Şifreli mesaj çözülemedi';
     }
+  }
+}
+
+extension E2eeLocalData on E2ee {
+  /// Hesap silinince cihazdaki özel anahtar ve türetilmiş anahtarlar gider.
+  static Future<void> wipeLocal() async {
+    E2ee._keyPair = null;
+    E2ee._sharedKeys.clear();
+    try {
+      await E2ee._storage.delete(key: E2ee._privateKeyKey);
+    } catch (_) {}
   }
 }

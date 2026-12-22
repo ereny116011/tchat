@@ -16,15 +16,13 @@ import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final VoidCallback onLoggedOut;
-  final VoidCallback onToggleTheme;
-  const HomeScreen(
-      {super.key, required this.onLoggedOut, required this.onToggleTheme});
+  const HomeScreen({super.key, required this.onLoggedOut});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tab = 0;
   List<Map<String, dynamic>> _conversations = [];
   Map<String, dynamic> _friendsData = {};
@@ -35,29 +33,73 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _timer;
   final Set<String> _seenOffers = {};
   int _signalSince = DateTime.now().millisecondsSinceEpoch;
+  bool _refreshing = false;
+  bool _foreground = true;
+  bool _loading = true;
+  String? _error;
+  String _lastSignature = '';
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     ChatPrefs.load().then((_) {
       if (mounted) setState(() {});
     });
     _refresh();
-    _timer = Timer.periodic(const Duration(seconds: 5), (_) => _refresh());
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) {
+      // Uygulama arka plandayken yoklama yapılmaz (pil + ağ tasarrufu).
+      if (_foreground) _refresh();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground && !_foreground) {
+      _foreground = true;
+      _refresh();
+    } else {
+      _foreground = foreground;
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
   }
 
+  void _snack(String text) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    }
+  }
+
+  Future<void> _friendAction(String user, String action) async {
+    try {
+      await Api.friendAction(user, action);
+      _refresh();
+    } catch (e) {
+      _snack(e.toString());
+    }
+  }
+
   Future<void> _refresh() async {
+    if (_refreshing) return; // Önceki yoklama bitmeden yenisini başlatma.
+    _refreshing = true;
     try {
       Api.presence();
-      final convs = await Api.conversations();
-      final friends = await Api.friends();
-      final history = await CallHistory.load();
+      // Üç istek sırayla değil aynı anda gider.
+      final results = await Future.wait([
+        Api.conversations(),
+        Api.friends(),
+        CallHistory.load(),
+      ]);
+      final convs = results[0] as List<Map<String, dynamic>>;
+      final friends = results[1] as Map<String, dynamic>;
+      final history = results[2] as List<Map<String, dynamic>>;
       if (!mounted) return;
       final unreadTotal = convs.fold<int>(
           0, (sum, c) => sum + ((c['unread'] as num?)?.toInt() ?? 0));
@@ -73,9 +115,11 @@ class _HomeScreenState extends State<HomeScreen> {
             sesCal = true;
             Notifications.show(
               (c['name'] ?? c['with']).toString(),
-              c['isGroup'] == true
-                  ? '${c['lastFrom']}: ${c['lastText'] ?? ''}'
-                  : (c['lastText']?.toString() ?? 'Yeni mesaj'),
+              _previewText(c).isEmpty
+                  ? 'Yeni mesaj'
+                  : c['isGroup'] == true
+                      ? '${c['lastFrom']}: ${_previewText(c)}'
+                      : _previewText(c),
             );
           }
         }
@@ -86,57 +130,114 @@ class _HomeScreenState extends State<HomeScreen> {
         for (final c in convs)
           c['with'].toString(): (c['unread'] as num?)?.toInt() ?? 0
       };
-      setState(() {
-        _conversations = convs;
-        _friendsData = friends;
-        _callHistory = history;
-      });
+      // Veri değişmediyse ekranı yeniden çizme.
+      final signature = _signature(convs, friends, history);
+      if (signature != _lastSignature || _loading || _error != null) {
+        _lastSignature = signature;
+        setState(() {
+          _conversations = convs;
+          _friendsData = friends;
+          _callHistory = history;
+          _loading = false;
+          _error = null;
+        });
+      }
       await _checkIncomingCalls(friends);
     } catch (e) {
       if (e is ApiException && e.status == 401) {
         await Api.clearToken();
-        widget.onLoggedOut();
+        if (mounted) widget.onLoggedOut();
+      } else if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = e.toString();
+        });
       }
+    } finally {
+      _refreshing = false;
     }
   }
 
+  String _signature(List<Map<String, dynamic>> convs,
+      Map<String, dynamic> friends, List<Map<String, dynamic>> history) {
+    final b = StringBuffer();
+    for (final c in convs) {
+      final presence = c['presence'];
+      b.write('${c['with']}|${c['name']}|${c['lastAt']}|${c['unread']}|'
+          '${c['lastText']}|${c['photo']?.toString().length}|'
+          '${presence is Map ? '${presence['online']}/${presence['typingWith']}' : ''};');
+    }
+    b.write('#${_listOf(friends['friends']).length}'
+        '/${_listOf(friends['incoming']).length}'
+        '/${_listOf(friends['outgoing']).length}');
+    for (final f in _listOf(friends['friends'])) {
+      final presence = f['presence'];
+      b.write('${f['username']}:${presence is Map ? presence['online'] : ''}'
+          ':${f['status']}:${f['photo']?.toString().length};');
+    }
+    for (final f in _listOf(friends['incoming'])) {
+      b.write('gelen:${f['username']};');
+    }
+    for (final f in _listOf(friends['outgoing'])) {
+      b.write('giden:${f['username']};');
+    }
+    b.write('#${history.length}:${history.isEmpty ? 0 : history.first['at']}');
+    return b.toString();
+  }
+
+  /// Şifreli önizleme metni ham hâliyle gösterilmez.
+  String _previewText(Map<String, dynamic> c) {
+    final text = c['lastText']?.toString() ?? '';
+    if (text.startsWith('e2ee1:')) return 'Şifreli mesaj';
+    return text;
+  }
+
   /// Arkadaşlardan gelen arama tekliflerini yoklar.
+  /// Arkadaşlar sırayla değil aynı anda sorgulanır ve yalnızca sinyal
+  /// mesajları çekilir (metinler çözülmez).
   Future<void> _checkIncomingCalls(Map<String, dynamic> friendsData) async {
     if (CallManager.instance.inCall) return;
     final friends = _listOf(friendsData['friends']);
-    for (final f in friends) {
+    if (friends.isEmpty) return;
+    final since = _signalSince;
+    _signalSince = DateTime.now().millisecondsSinceEpoch - 10000;
+    if (_seenOffers.length > 200) _seenOffers.clear();
+    final offers = await Future.wait(friends.map((f) async {
       final name = f['username'].toString();
       try {
-        final msgs = await Api.messages(name, after: _signalSince);
+        final msgs = await Api.signals(name, after: since);
         for (final m in msgs) {
-          if (m['type'] != 'signal' || m['from'] == Api.username) continue;
+          if (m['from'] == Api.username) continue;
           final id = m['id'].toString();
-          if (_seenOffers.contains(id)) continue;
-          _seenOffers.add(id);
-          Map<String, dynamic> signal;
+          if (!_seenOffers.add(id)) continue;
           try {
-            signal = Map<String, dynamic>.from(
+            final signal = Map<String, dynamic>.from(
                 jsonDecode(m['body'].toString()) as Map);
+            if (signal['kind'] == 'offer') {
+              return (name: name, signal: signal);
+            }
           } catch (_) {
             continue;
           }
-          if (signal['kind'] == 'offer' && mounted) {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => IncomingCallScreen(
-                    from: name,
-                    offerSdp: signal['sdp'].toString(),
-                    video: signal['video'] == true),
-              ),
-            );
-            return;
-          }
         }
       } catch (_) {
-        // Bir arkadaşın yoklaması başarısızsa diğerlerine geçilir.
+        // Bir arkadaşın yoklaması başarısızsa diğerleri etkilenmez.
       }
+      return null;
+    }));
+    for (final offer in offers) {
+      if (offer == null || !mounted) continue;
+      if (CallManager.instance.inCall) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => IncomingCallScreen(
+              from: offer.name,
+              offerSdp: offer.signal['sdp'].toString(),
+              video: offer.signal['video'] == true),
+        ),
+      );
+      return;
     }
-    _signalSince = DateTime.now().millisecondsSinceEpoch - 5000;
   }
 
   List<Map<String, dynamic>> _listOf(dynamic v) {
@@ -158,21 +259,37 @@ class _HomeScreenState extends State<HomeScreen> {
               icon: const Icon(Icons.delete_outline),
               tooltip: 'Arama geçmişini temizle',
               onPressed: () async {
-                await CallHistory.clear();
-                _refresh();
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (_) => AlertDialog(
+                    title: const Text('Arama geçmişini temizle'),
+                    content: const Text(
+                        'Tüm arama geçmişi silinsin mi? Bu geri alınamaz.'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(context, false),
+                          child: const Text('Vazgeç')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(context, true),
+                          child: const Text('Temizle')),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  await CallHistory.clear();
+                  _lastSignature = '';
+                  _refresh();
+                }
               },
             ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Ayarlar',
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              MaterialPageRoute(
+                  builder: (_) =>
+                      SettingsScreen(onLoggedOut: widget.onLoggedOut)),
             ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.brightness_6),
-            tooltip: 'Tema',
-            onPressed: widget.onToggleTheme,
           ),
           PopupMenuButton<String>(
             onSelected: (v) async {
@@ -183,17 +300,32 @@ class _HomeScreenState extends State<HomeScreen> {
             },
             itemBuilder: (_) => [
               PopupMenuItem(
-                  value: 'me',
-                  enabled: false,
-                  child: Text(Api.username ?? '')),
+                  value: 'me', enabled: false, child: Text(Api.username ?? '')),
               const PopupMenuItem(value: 'logout', child: Text('Çıkış Yap')),
             ],
           ),
         ],
       ),
-      body: _tab == 0
-          ? _conversationsTab()
-          : (_tab == 1 ? _callsTab() : _friendsTab()),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                if (_error != null)
+                  MaterialBanner(
+                    content: Text(_error!),
+                    actions: [
+                      TextButton(
+                          onPressed: _refresh,
+                          child: const Text('Tekrar dene')),
+                    ],
+                  ),
+                Expanded(
+                  child: _tab == 0
+                      ? _conversationsTab()
+                      : (_tab == 1 ? _callsTab() : _friendsTab()),
+                ),
+              ],
+            ),
       floatingActionButton: _tab == 2
           ? null
           : FloatingActionButton(
@@ -263,8 +395,7 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
       final ref = await Navigator.of(context).push<String>(
-        MaterialPageRoute(
-            builder: (_) => _CreateGroupScreen(friends: friends)),
+        MaterialPageRoute(builder: (_) => _CreateGroupScreen(friends: friends)),
       );
       if (ref != null && mounted) await _openChat(ref);
     }
@@ -285,7 +416,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 alignment: Alignment.centerLeft,
                 child: Text(title,
                     style: const TextStyle(
-                        fontSize: 17, fontWeight: FontWeight.w800)),
+                        fontSize: 17, fontWeight: FontWeight.w600)),
               ),
             ),
             ListTile(
@@ -407,108 +538,125 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     }
-    return ListView.separated(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      itemCount: visible.length,
-      separatorBuilder: (_, __) => const Divider(indent: 88, endIndent: 16),
-      itemBuilder: (context, i) {
-        final c = visible[i];
-        final unread = (c['unread'] as num?)?.toInt() ?? 0;
-        final lastAt = (c['lastAt'] as num?)?.toInt() ?? 0;
-        final time = DateTime.fromMillisecondsSinceEpoch(lastAt);
-        final isGroup = c['isGroup'] == true;
-        final title = (c['name'] ?? c['with']).toString();
-        final presence = c['presence'] is Map
-            ? Map<String, dynamic>.from(c['presence'] as Map)
-            : null;
-        final typing = presence?['typingWith'] == Api.username;
-        return ListTile(
-          leading: _avatar(title,
-              (c['photo']?.toString().isNotEmpty ?? false)
-                  ? c['photo'].toString()
-                  : c['icon']?.toString(),
-              online: presence?['online'] == true, isGroup: isGroup),
-          title: Row(
-            children: [
-              Flexible(
-                child: Text(title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
-              ),
-              if (ChatPrefs.pinned.contains(c['with'].toString())) ...[
-                const SizedBox(width: 5),
-                const Icon(Icons.push_pin, size: 14, color: Colors.grey),
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        itemCount: visible.length,
+        separatorBuilder: (_, __) => const Divider(indent: 88, endIndent: 16),
+        itemBuilder: (context, i) {
+          final c = visible[i];
+          final unread = (c['unread'] as num?)?.toInt() ?? 0;
+          final lastAt = (c['lastAt'] as num?)?.toInt() ?? 0;
+          final time = DateTime.fromMillisecondsSinceEpoch(lastAt);
+          final isGroup = c['isGroup'] == true;
+          final title = (c['name'] ?? c['with']).toString();
+          final presence = c['presence'] is Map
+              ? Map<String, dynamic>.from(c['presence'] as Map)
+              : null;
+          final typing = presence?['typingWith'] == Api.username;
+          return ListTile(
+            leading: _avatar(
+                title,
+                (c['photo']?.toString().isNotEmpty ?? false)
+                    ? c['photo'].toString()
+                    : c['icon']?.toString(),
+                online: presence?['online'] == true,
+                isGroup: isGroup),
+            title: Row(
+              children: [
+                Flexible(
+                  child: Text(title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                ),
+                if (ChatPrefs.pinned.contains(c['with'].toString())) ...[
+                  const SizedBox(width: 5),
+                  const Icon(Icons.push_pin, size: 14, color: Colors.grey),
+                ],
+                if (ChatPrefs.muted.contains(c['with'].toString())) ...[
+                  const SizedBox(width: 5),
+                  const Icon(Icons.notifications_off,
+                      size: 14, color: Colors.grey),
+                ],
               ],
-              if (ChatPrefs.muted.contains(c['with'].toString())) ...[
-                const SizedBox(width: 5),
-                const Icon(Icons.notifications_off,
-                    size: 14, color: Colors.grey),
-              ],
-            ],
-          ),
-          subtitle: Text(
-              typing
-                  ? 'yazıyor...'
-                  : (c['lastFrom'] == Api.username
-                          ? 'Sen: '
-                          : isGroup
-                              ? '${c['lastFrom']}: '
-                              : '') +
-                      (c['lastText']?.toString() ?? ''),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: typing
-                  ? TextStyle(
+            ),
+            subtitle: Text(typing ? 'yazıyor...' : _subtitleText(c, isGroup),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: typing
+                    ? TextStyle(
+                        color: AppSettings.instance.seedColor,
+                        fontWeight: FontWeight.w600)
+                    : null),
+            onLongPress: () => _conversationMenu(c),
+            trailing: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(_listTime(time),
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight:
+                            unread > 0 ? FontWeight.w600 : FontWeight.w500,
+                        color: unread > 0
+                            ? AppSettings.instance.seedColor
+                            : Colors.grey)),
+                const SizedBox(height: 5),
+                if (unread > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
                       color: AppSettings.instance.seedColor,
-                      fontWeight: FontWeight.w600)
-                  : null),
-          onLongPress: () => _conversationMenu(c),
-          trailing: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                  '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
-                  style: TextStyle(
-                      fontSize: 12,
-                      fontWeight:
-                          unread > 0 ? FontWeight.w800 : FontWeight.w500,
-                      color: unread > 0
-                          ? AppSettings.instance.seedColor
-                          : Colors.grey)),
-              const SizedBox(height: 5),
-              if (unread > 0)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppSettings.instance.seedColor,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text('$unread',
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800)),
-                )
-              else
-                const SizedBox(height: 18),
-            ],
-          ),
-          onTap: () async {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                  builder: (_) => ChatScreen(
-                      peer: c['with'].toString(),
-                      title: title,
-                      photo: c['photo']?.toString())),
-            );
-            _refresh();
-          },
-        );
-      },
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text('$unread',
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600)),
+                  )
+                else
+                  const SizedBox(height: 18),
+              ],
+            ),
+            onTap: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute(
+                    builder: (_) => ChatScreen(
+                        peer: c['with'].toString(),
+                        title: title,
+                        photo: c['photo']?.toString())),
+              );
+              _refresh();
+            },
+          );
+        },
+      ),
     );
+  }
+
+  String _subtitleText(Map<String, dynamic> c, bool isGroup) {
+    final preview = _previewText(c);
+    if (preview.isEmpty) return '';
+    if (c['lastFrom'] == Api.username) return 'Sen: $preview';
+    if (isGroup) return '${c['lastFrom']}: $preview';
+    return preview;
+  }
+
+  /// Bugünse saat, dünse "Dün", daha eskiyse tarih.
+  String _listTime(DateTime time) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(time.year, time.month, time.day);
+    if (day == today) {
+      return '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+    }
+    if (day == today.subtract(const Duration(days: 1))) return 'Dün';
+    return '${time.day.toString().padLeft(2, '0')}.${time.month.toString().padLeft(2, '0')}.${time.year}';
   }
 
   Future<void> _openChat(String peer) async {
@@ -540,8 +688,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final friends = _listOf(_friendsData['friends']);
     if (friends.isEmpty) {
       setState(() => _tab = 2);
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Önce arkadaş eklemelisin.')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Önce arkadaş eklemelisin.')));
       return;
     }
     final picked = await Navigator.of(context).push<Map<String, dynamic>>(
@@ -562,8 +710,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _callStatusText(Map<String, dynamic> e) {
-    final at = DateTime.fromMillisecondsSinceEpoch(
-        (e['at'] as num?)?.toInt() ?? 0);
+    final at =
+        DateTime.fromMillisecondsSinceEpoch((e['at'] as num?)?.toInt() ?? 0);
     final now = DateTime.now();
     final sameDay =
         at.year == now.year && at.month == now.month && at.day == now.day;
@@ -612,8 +760,7 @@ class _HomeScreenState extends State<HomeScreen> {
       itemBuilder: (context, i) {
         final e = _callHistory[i];
         final peer = e['peer'].toString();
-        final missed =
-            e['status'] == 'missed' || e['status'] == 'rejected';
+        final missed = e['status'] == 'missed' || e['status'] == 'rejected';
         return ListTile(
           leading: _avatar(peer, null),
           title: Text(peer,
@@ -631,7 +778,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPressed: () => _startCall(peer),
               ),
               IconButton(
-                icon: Icon(Icons.videocam, color: AppSettings.instance.seedColor),
+                icon:
+                    Icon(Icons.videocam, color: AppSettings.instance.seedColor),
                 tooltip: 'Görüntülü ara',
                 onPressed: () => _startCall(peer, video: true),
               ),
@@ -675,7 +823,7 @@ class _HomeScreenState extends State<HomeScreen> {
           const Padding(
             padding: EdgeInsets.fromLTRB(4, 20, 4, 8),
             child: Text('Gelen İstekler',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
           ),
           for (final f in incoming)
             ListTile(
@@ -685,22 +833,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
-                    icon: Icon(Icons.check, color: AppSettings.instance.seedColor),
+                    icon: Icon(Icons.check,
+                        color: AppSettings.instance.seedColor),
                     tooltip: 'Kabul et',
-                    onPressed: () async {
-                      await Api.friendAction(
-                          f['username'].toString(), 'accept');
-                      _refresh();
-                    },
+                    onPressed: () =>
+                        _friendAction(f['username'].toString(), 'accept'),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, color: Colors.red),
                     tooltip: 'Reddet',
-                    onPressed: () async {
-                      await Api.friendAction(
-                          f['username'].toString(), 'reject');
-                      _refresh();
-                    },
+                    onPressed: () =>
+                        _friendAction(f['username'].toString(), 'reject'),
                   ),
                 ],
               ),
@@ -709,7 +852,7 @@ class _HomeScreenState extends State<HomeScreen> {
         const Padding(
           padding: EdgeInsets.fromLTRB(4, 20, 4, 8),
           child: Text('Arkadaşlarım',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
         ),
         if (friends.isEmpty)
           const Padding(
@@ -731,10 +874,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     maxLines: 1, overflow: TextOverflow.ellipsis)
                 : null,
             trailing: PopupMenuButton<String>(
-              onSelected: (v) async {
+              onSelected: (v) {
                 if (v == 'remove') {
-                  await Api.friendAction(f['username'].toString(), 'remove');
-                  _refresh();
+                  _friendAction(f['username'].toString(), 'remove');
                 }
               },
               itemBuilder: (_) => const [
@@ -745,8 +887,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onTap: () async {
               await Navigator.of(context).push(
                 MaterialPageRoute(
-                    builder: (_) =>
-                        ChatScreen(peer: f['username'].toString())),
+                    builder: (_) => ChatScreen(peer: f['username'].toString())),
               );
               _refresh();
             },
@@ -755,7 +896,7 @@ class _HomeScreenState extends State<HomeScreen> {
           const Padding(
             padding: EdgeInsets.fromLTRB(4, 20, 4, 8),
             child: Text('Gönderilen İstekler',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
           ),
           for (final f in outgoing)
             ListTile(
@@ -780,6 +921,8 @@ class _SearchScreenState extends State<_SearchScreen> {
   final _query = TextEditingController();
   List<Map<String, dynamic>> _results = [];
   bool _busy = false;
+  bool _searched = false;
+  int _searchSeq = 0;
   Timer? _debounce;
 
   @override
@@ -791,22 +934,35 @@ class _SearchScreenState extends State<_SearchScreen> {
 
   void _onChanged(String q) {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 400), () async {
+    final seq = ++_searchSeq;
+    _debounce = Timer(const Duration(milliseconds: 350), () async {
       if (q.trim().length < 2) {
-        setState(() => _results = []);
+        if (mounted) {
+          setState(() {
+            _results = [];
+            _searched = false;
+            _busy = false;
+          });
+        }
         return;
       }
       setState(() => _busy = true);
       try {
         final r = await Api.searchUsers(q.trim());
-        if (mounted) setState(() => _results = r);
+        // Eski aramanın cevabı yeni aramanın üstüne yazmasın.
+        if (mounted && seq == _searchSeq) {
+          setState(() {
+            _results = r;
+            _searched = true;
+          });
+        }
       } catch (e) {
-        if (mounted) {
+        if (mounted && seq == _searchSeq) {
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(e.toString())));
         }
       } finally {
-        if (mounted) setState(() => _busy = false);
+        if (mounted && seq == _searchSeq) setState(() => _busy = false);
       }
     });
   }
@@ -832,75 +988,90 @@ class _SearchScreenState extends State<_SearchScreen> {
           ),
           if (_busy) const LinearProgressIndicator(),
           Expanded(
-            child: ListView.builder(
-              itemCount: _results.length,
-              itemBuilder: (context, i) {
-                final u = _results[i];
-                final status = u['friendStatus']?.toString() ?? 'none';
-                final isSelf = u['username'].toString().toLowerCase() ==
-                    (Api.username ?? '').toLowerCase();
-                Widget trailing;
-                if (isSelf) {
-                  trailing = const Text('Sen');
-                } else if (status == 'accepted') {
-                  trailing = const Text('Arkadaş');
-                } else if (status == 'pending_out') {
-                  trailing = const Text('İstek gönderildi');
-                } else if (status == 'pending_in') {
-                  trailing = FilledButton(
-                    onPressed: () async {
-                      await Api.friendAction(
-                          u['username'].toString(), 'accept');
-                      _onChanged(_query.text);
-                    },
-                    child: const Text('Kabul Et'),
-                  );
-                } else {
-                  trailing = FilledButton(
-                    onPressed: () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      final navigator = Navigator.of(context);
-                      try {
-                        await Api.friendAction(
-                            u['username'].toString(), 'request');
-                        messenger.showSnackBar(SnackBar(
-                            content: Text(
-                                '${u['username']} kişisine arkadaşlık isteği gönderildi.')));
-                        navigator.pop();
-                      } catch (e) {
-                        messenger.showSnackBar(
-                            SnackBar(content: Text(e.toString())));
+            child: !_busy && _results.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        _searched
+                            ? 'Bu adla kullanıcı bulunamadı.'
+                            : 'Aramak için en az 2 harf yaz.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: _results.length,
+                    itemBuilder: (context, i) {
+                      final u = _results[i];
+                      final status = u['friendStatus']?.toString() ?? 'none';
+                      final isSelf = u['username'].toString().toLowerCase() ==
+                          (Api.username ?? '').toLowerCase();
+                      Widget trailing;
+                      if (isSelf) {
+                        trailing = const Text('Sen');
+                      } else if (status == 'accepted') {
+                        trailing = const Text('Arkadaş');
+                      } else if (status == 'pending_out') {
+                        trailing = const Text('İstek gönderildi');
+                      } else if (status == 'pending_in') {
+                        trailing = FilledButton(
+                          onPressed: () async {
+                            try {
+                              await Api.friendAction(
+                                  u['username'].toString(), 'accept');
+                              _onChanged(_query.text);
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())));
+                              }
+                            }
+                          },
+                          child: const Text('Kabul Et'),
+                        );
+                      } else {
+                        trailing = FilledButton(
+                          onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final navigator = Navigator.of(context);
+                            try {
+                              await Api.friendAction(
+                                  u['username'].toString(), 'request');
+                              messenger.showSnackBar(SnackBar(
+                                  content: Text(
+                                      '${u['username']} kişisine arkadaşlık isteği gönderildi.')));
+                              navigator.pop();
+                            } catch (e) {
+                              messenger.showSnackBar(
+                                  SnackBar(content: Text(e.toString())));
+                            }
+                          },
+                          style: FilledButton.styleFrom(
+                              backgroundColor: AppSettings.instance.seedColor),
+                          child: const Text('Ekle'),
+                        );
                       }
+                      return ListTile(
+                        leading: UserAvatar(
+                          name: u['username'].toString(),
+                          photo: u['photo']?.toString(),
+                          radius: 22,
+                        ),
+                        title: Text(u['username'].toString()),
+                        subtitle: u['isAdmin'] == true
+                            ? const Text('Yönetici')
+                            : null,
+                        trailing: trailing,
+                      );
                     },
-                    style: FilledButton.styleFrom(
-                        backgroundColor: AppSettings.instance.seedColor),
-                    child: const Text('Ekle'),
-                  );
-                }
-                return ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: AppSettings.instance.seedColor.withValues(alpha: 0.16),
-                    child: Text(
-                        u['username'].toString().isNotEmpty
-                            ? u['username'].toString()[0].toUpperCase()
-                            : '?',
-                        style: TextStyle(color: AppSettings.instance.seedColor, fontWeight: FontWeight.w800)),
                   ),
-                  title: Text(u['username'].toString()),
-                  subtitle: u['isAdmin'] == true
-                      ? const Text('Yönetici')
-                      : null,
-                  trailing: trailing,
-                );
-              },
-            ),
           ),
         ],
       ),
     );
   }
 }
-
 
 /// Yeni sohbet / yeni arama için arkadaş seçme ekranı.
 class _PickFriendScreen extends StatelessWidget {
@@ -919,15 +1090,13 @@ class _PickFriendScreen extends StatelessWidget {
         itemBuilder: (context, i) {
           final f = friends[i];
           final name = f['username'].toString();
-          final icon = f['icon']?.toString();
           return ListTile(
-            leading: CircleAvatar(
-              backgroundColor: AppSettings.instance.seedColor.withValues(alpha: 0.16),
-              foregroundImage: (icon != null && icon.startsWith('http'))
-                  ? NetworkImage(icon)
-                  : null,
-              child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
-                  style: TextStyle(color: AppSettings.instance.seedColor, fontWeight: FontWeight.w800)),
+            leading: UserAvatar(
+              name: name,
+              photo: (f['photo']?.toString().isNotEmpty ?? false)
+                  ? f['photo'].toString()
+                  : f['icon']?.toString(),
+              radius: 22,
             ),
             title: Text(name),
             trailing: callMode
@@ -959,7 +1128,6 @@ class _PickFriendScreen extends StatelessWidget {
     );
   }
 }
-
 
 /// Grup kurma: ad + arkadaşlardan üye seçimi.
 class _CreateGroupScreen extends StatefulWidget {
@@ -1053,11 +1221,10 @@ class _CreateGroupScreenState extends State<_CreateGroupScreen> {
               child: SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
-                  onPressed: _busy ||
-                          _name.text.trim().isEmpty ||
-                          _selected.isEmpty
-                      ? null
-                      : _create,
+                  onPressed:
+                      _busy || _name.text.trim().isEmpty || _selected.isEmpty
+                          ? null
+                          : _create,
                   icon: const Icon(Icons.group_add),
                   label: Text(_busy
                       ? 'Kuruluyor...'
@@ -1073,20 +1240,27 @@ class _CreateGroupScreenState extends State<_CreateGroupScreen> {
 }
 
 /// Arşivlenmiş sohbetler.
-class _ArchivedScreen extends StatelessWidget {
+class _ArchivedScreen extends StatefulWidget {
   final List<Map<String, dynamic>> conversations;
   const _ArchivedScreen({required this.conversations});
+
+  @override
+  State<_ArchivedScreen> createState() => _ArchivedScreenState();
+}
+
+class _ArchivedScreenState extends State<_ArchivedScreen> {
+  late final List<Map<String, dynamic>> _items = List.of(widget.conversations);
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Arşivlenmiş')),
-      body: conversations.isEmpty
+      body: _items.isEmpty
           ? const Center(child: Text('Arşivlenmiş sohbet yok.'))
           : ListView.builder(
-              itemCount: conversations.length,
+              itemCount: _items.length,
               itemBuilder: (context, i) {
-                final c = conversations[i];
+                final c = _items[i];
                 final title = (c['name'] ?? c['with']).toString();
                 return ListTile(
                   leading: UserAvatar(
@@ -1102,7 +1276,7 @@ class _ArchivedScreen extends StatelessWidget {
                     onPressed: () async {
                       await ChatPrefs.toggle(
                           ChatPrefs.archived, c['with'].toString());
-                      if (context.mounted) Navigator.pop(context);
+                      if (mounted) setState(() => _items.removeAt(i));
                     },
                   ),
                   onTap: () => Navigator.of(context).push(

@@ -65,8 +65,7 @@ class Sounds {
   static Uint8List _wav(String id) {
     const sampleRate = 22050;
     final notes = _melodies[id] ?? _melodies['ding']!;
-    final totalSec =
-        notes.fold<double>(0, (sum, n) => sum + n.$2) + 0.05;
+    final totalSec = notes.fold<double>(0, (sum, n) => sum + n.$2) + 0.05;
     final samples = (sampleRate * totalSec).round();
     final data = ByteData(44 + samples * 2);
     void writeString(int offset, String s) {
@@ -99,8 +98,7 @@ class Sounds {
           value = sin(2 * pi * freq * t) * envelope * 0.55 +
               sin(2 * pi * freq * 2 * t) * envelope * 0.18;
         }
-        data.setInt16(
-            44 + cursor * 2, (value * 32767).round(), Endian.little);
+        data.setInt16(44 + cursor * 2, (value * 32767).round(), Endian.little);
       }
     }
     return data.buffer.asUint8List();
@@ -112,7 +110,9 @@ class Sounds {
     try {
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/tchat-sound-$id.wav');
-      await file.writeAsBytes(_wav(id), flush: true);
+      if (!await file.exists()) {
+        await file.writeAsBytes(_wav(id), flush: true);
+      }
       _cache[id] = file.path;
       return file.path;
     } catch (_) {
