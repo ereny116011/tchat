@@ -165,22 +165,17 @@ jobs:
           PY
       - name: Podfile platform ve izin tanımları
         run: |
+          ls -la ios || true
           python3 - <<'PY'
-          import pathlib, re
+          import pathlib, re, sys
           p = pathlib.Path('ios/Podfile')
+          if not p.exists():
+              print('Podfile yok, atlaniyor'); sys.exit(0)
           s = p.read_text()
-          s = re.sub(r"# platform :ios, '.*?'", "platform :ios, '13.0'", s)
-          s = re.sub(r"platform :ios, '.*?'", "platform :ios, '13.0'", s)
-          macros = """      config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= [
-                  '$(inherited)',
-                  'PERMISSION_CAMERA=1',
-                  'PERMISSION_MICROPHONE=1',
-                  'PERMISSION_PHOTOS=1',
-                ]
-          """
-          if 'PERMISSION_CAMERA' not in s:
-              s = s.replace('flutter_additional_ios_build_settings(target)',
-                            'flutter_additional_ios_build_settings(target)\n' + macros)
+          s = re.sub(r"#?\s*platform :ios, '[^']*'", "platform :ios, '13.0'", s)
+          macros = "      config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= ['$(inherited)','PERMISSION_CAMERA=1','PERMISSION_MICROPHONE=1','PERMISSION_PHOTOS=1']\n"
+          if 'PERMISSION_CAMERA' not in s and 'flutter_additional_ios_build_settings(target)' in s:
+              s = s.replace('flutter_additional_ios_build_settings(target)', 'flutter_additional_ios_build_settings(target)\n' + macros)
           p.write_text(s)
           print(p.read_text())
           PY
