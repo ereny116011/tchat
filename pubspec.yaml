@@ -37,7 +37,7 @@ flutter:
 
 flutter_launcher_icons:
   android: true
-  ios: true
+  ios: false
   windows:
     generate: true
     image_path: assets/icon.png
