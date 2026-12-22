@@ -1,7 +1,7 @@
 name: tchat
 description: "TChat — Turbolu hesabıyla arkadaşlarınla yazılı ve sesli sohbet."
 publish_to: 'none'
-version: 2.0.1+31
+version: 2.0.2+32
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -37,6 +37,7 @@ flutter:
 
 flutter_launcher_icons:
   android: true
+  ios: true
   windows:
     generate: true
     image_path: assets/icon.png

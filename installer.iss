@@ -2,7 +2,7 @@
 [Setup]
 AppName=TChat
 AppId={{8F3A6C2E-4B1D-4E7A-9C5F-2D6A1B8E3F40}
-AppVersion=2.0.1
+AppVersion=2.0.2
 AppPublisher=Turbolu
 DefaultDirName={autopf}\TChat
 DefaultGroupName=TChat
