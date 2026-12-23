@@ -273,3 +273,5 @@ jobs:
           git add apps.json assets/icon.png
           git commit -m "apps.json: TChat iOS v1.0.${{ github.run_number }} [skip ci]" || echo "degisiklik yok"
           git push
+
+timeout-minutes: 90
