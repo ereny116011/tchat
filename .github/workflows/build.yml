@@ -138,6 +138,7 @@ jobs:
   ios:
     name: iOS IPA
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -274,4 +275,3 @@ jobs:
           git commit -m "apps.json: TChat iOS v1.0.${{ github.run_number }} [skip ci]" || echo "degisiklik yok"
           git push
 
-timeout-minutes: 90
