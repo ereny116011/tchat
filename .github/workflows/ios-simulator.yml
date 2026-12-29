@@ -16,7 +16,7 @@ permissions:
 jobs:
   ios:
     name: iOS simülatör .app + IPA
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Xcode 26 seç (video paketi yeni Swift istiyor)
