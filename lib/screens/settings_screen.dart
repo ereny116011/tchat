@@ -222,7 +222,7 @@ class SettingsScreen extends StatelessWidget {
                 const Padding(
                   padding: EdgeInsets.only(top: 28),
                   child: Center(
-                    child: Text('TChat sürüm 2.1.0',
+                    child: Text('TChat sürüm 2.1.1',
                         style: TextStyle(color: Colors.grey, fontSize: 12.5)),
                   ),
                 ),

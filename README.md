@@ -14,7 +14,9 @@ kullanılır. Google, Microsoft, Xbox ve GitHub ile de giriş yapılabilir.
 - Çevrimiçi durumu, son görülme ve "yazıyor..." göstergesi
 - Profil fotoğrafı ve durum yazısı
 - Kullanıcı adı değiştirme ve hesap silme (Ayarlar > Hesap)
-- Web'de kullan: QR kod okutarak ya da kodu elle girerek web oturumu açma
+- Web'de kullan: QR kod okutarak ya da kodu elle girerek web oturumu açma;
+  QR ile bağlanınca şifre anahtarı web'e şifreli aktarılır, şifreli
+  mesajlar web'de de açılır (parola girişiyle anahtar aktarılmaz)
 - Sohbet sabitleme, arşivleme ve sessize alma
 - Sesli ve görüntülü arama (WebRTC, cihazlar arasında)
 - Aramalar sekmesi: arama geçmişi, cevapsız aramalar, tekrar arama

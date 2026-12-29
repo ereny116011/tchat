@@ -97,6 +97,33 @@ class E2ee {
     return derived;
   }
 
+  /// QR ile bağlanan web oturumuna özel anahtarı aktarır: web'in
+  /// geçici açık anahtarıyla ECDH + HKDF (info: tchat-qr-key-v1) +
+  /// AES-256-GCM. Sunucu yalnızca şifreli halini görür; düz anahtar
+  /// telefondan ve web tarayıcısından dışarı çıkmaz.
+  static Future<Map<String, String>> exportForQr(
+      String webPublicKeyB64) async {
+    await ensureKeys();
+    final seed = await _keyPair!.extractPrivateKeyBytes();
+    final ephemeral = await _x25519.newKeyPair();
+    final shared = await _x25519.sharedSecretKey(
+      keyPair: ephemeral,
+      remotePublicKey:
+          SimplePublicKey(base64Decode(webPublicKeyB64), type: KeyPairType.x25519),
+    );
+    final derived = await _hkdf.deriveKey(
+      secretKey: shared,
+      info: utf8.encode('tchat-qr-key-v1'),
+    );
+    final box = await _aes.encrypt(seed, secretKey: derived);
+    final ephemeralPublic = await ephemeral.extractPublicKey();
+    return {
+      'ephemeralPublicKey': base64Encode(ephemeralPublic.bytes),
+      'nonce': base64Encode(box.nonce),
+      'ciphertext': base64Encode([...box.cipherText, ...box.mac.bytes]),
+    };
+  }
+
   /// Şifreler; bayrak kapalıysa veya karşı anahtar yoksa düz metin döner.
   static Future<String> encryptFor(String peer, String plain) async {
     if (!enabled) return plain;

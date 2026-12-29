@@ -254,9 +254,25 @@ class Api {
     await clearToken();
   }
 
-  /// Web'de QR ile açılan oturumu onaylar (cihaz bağlama).
+  /// Web'de QR ile açılan oturumu onaylar (cihaz bağlama). Web geçici
+  /// anahtar gönderdiyse E2EE özel anahtarı ona şifrelenip aktarılır,
+  /// böylece şifreli mesajlar web'de de açılır; sunucu düz anahtarı
+  /// görmez. Aktarım yapılamazsa oturum anahtarsız açılır.
   static Future<void> approveQr(String code) async {
-    await post('/api/chat/qr/approve', {'code': code});
+    Map<String, String>? keyTransfer;
+    try {
+      final info = await post('/api/chat/qr/info', {'code': code});
+      final webPublicKey = (info as Map)['webPublicKey']?.toString();
+      if (webPublicKey != null && webPublicKey.isNotEmpty) {
+        keyTransfer = await E2ee.exportForQr(webPublicKey);
+      }
+    } catch (_) {
+      keyTransfer = null;
+    }
+    await post('/api/chat/qr/approve', {
+      'code': code,
+      if (keyTransfer != null) 'keyTransfer': keyTransfer,
+    });
   }
 
   // --- Arkadaşlar ---
