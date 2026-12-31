@@ -1,7 +1,8 @@
 name: TChat iOS simülatör (Revyl)
 
 # Elle başlatılır. Android/Windows yeniden derlenmez, Release açılmaz.
-# macos-latest (ARM) kuyruğu doluysa ayrı Intel havuzunu dener;
+# Revyl arm64 simülatör kodu istiyor; Intel havuzu x86_64 üretir ve reddedilir.
+# Bu yüzden Apple Silicon havuzu (macos-26) kullanılır;
 # çıkan TChat.ipa ve simülatör ekran görüntüsü artifact olarak yüklenir.
 
 "on":
@@ -16,7 +17,7 @@ permissions:
 jobs:
   ios:
     name: iOS simülatör .app + IPA
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Xcode 26 seç (video paketi yeni Swift istiyor)
@@ -102,9 +103,11 @@ jobs:
         run: |
           flutter build ios --simulator --debug
           cd build/ios/iphonesimulator
+          ARCHS=$(lipo -archs Runner.app/Runner)
+          echo "Mimariler: $ARCHS"
+          case " $ARCHS " in *" arm64 "*) ;; *) echo "HATA: arm64 yok, Revyl bu paketi reddeder"; exit 1;; esac
           zip -r "$GITHUB_WORKSPACE/TChat-simulator.app.zip" Runner.app
           ls -lh "$GITHUB_WORKSPACE/TChat-simulator.app.zip"
-          lipo -archs Runner.app/Runner || true
       - uses: actions/upload-artifact@v4
         with:
           name: tchat-ios-simulator
