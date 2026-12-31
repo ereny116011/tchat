@@ -13,10 +13,10 @@
         {
           "version": "2.1.1",
           "buildVersion": "34",
-          "date": "2026-12-29T17:16:08Z",
+          "date": "2026-12-31T14:50:34Z",
           "localizedDescription": "TChat 2.1.1",
-          "downloadURL": "https://github.com/ereny116011/tchat/releases/download/v1.0.43/TChat.ipa",
-          "size": 14407538,
+          "downloadURL": "https://github.com/ereny116011/tchat/releases/download/v1.0.44/TChat.ipa",
+          "size": 14407540,
           "minOSVersion": "15.0"
         }
       ]
